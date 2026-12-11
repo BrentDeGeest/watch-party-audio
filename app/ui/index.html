@@ -39,6 +39,14 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .meter{height:5px;background:var(--card2);border-radius:3px;overflow:hidden;flex:1}
 .meter i{display:block;height:100%;width:0;background:var(--accent);transition:width .08s linear}
 .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.lrows{display:flex;flex-direction:column;gap:6px}
+.lrow{display:grid;grid-template-columns:20px 96px 1fr 40px;gap:8px;align-items:center;font-size:13px}
+.lrow>span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lrow.off>span,.lrow.off>input{opacity:.45}
+.lrow .pct{text-align:right;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.tick{width:18px;height:18px;border-radius:5px;border:1px solid var(--line);background:var(--card2);color:#bfe3da;font-size:12px;line-height:1;padding:0;cursor:pointer}
+.tick.on{background:var(--accent-bg);border-color:var(--accent)}
+.sub{margin-left:10px;padding-left:10px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:6px}
 .sep{height:1px;background:var(--line);margin:2px 0}
 .note{font-size:12.5px;border-radius:7px;padding:7px 9px}
 .note.warn{background:var(--warn-bg);color:#e8c890}
@@ -66,6 +74,7 @@ footer .grow{flex:1}
   <div class="slider"><span class="lbl">Voices</span><input type="range" id="voiceVol" min="0" max="150" step="1"><span id="voiceVolOut"></span></div>
   <div class="slider"><span class="lbl" title="How loud you must talk before your mic opens">Mic gate</span><input type="range" id="gate" min="-70" max="-20" step="1"><span id="gateOut"></span></div>
   <div class="row"><button class="btn" id="duck">Lower movie while someone talks</button></div>
+  <div class="row" title="Laptop volume keys, and headset wheels that act like them (like the HS80), change this volume"><span class="lbl">Volume keys control</span><select id="keysTarget"></select></div>
 </section>
 <footer>
   <span id="ver"></span><span id="updMsg"></span><span class="grow"></span>
@@ -83,7 +92,7 @@ const busy = () => document.activeElement.matches("select, input.name") && Date.
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
-let auto = {active: false}, effSrc = null;
+let auto = {active: false}, effSrc = null, apps = {}, appsOk = false, appsSig = "", keysSeq = null;
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
@@ -111,14 +120,27 @@ function deviceOptions(list, selected, opts) {
 
 function hears(p, id) { return p.hear_voices === "all" || (p.hear_voices || []).includes(id); }
 
-function listenChips(p) {
+function lrow(k, attrs, on, label, vol, title) {
+  return `<div class="lrow ${on ? "" : "off"}"><button class="tick ${on ? "on" : ""}" data-k="${k}" ${attrs} title="${esc(title)}">${on ? "✓" : ""}</button>
+    <span title="${esc(title)}">${esc(label)}</span>
+    <input type="range" min="0" max="150" step="1" value="${vol}" data-k="${k}_vol" ${attrs} aria-label="${esc(label)} volume">
+    <span class="pct">${on ? vol + "%" : "off"}</span></div>`;
+}
+
+function listenRows(p) {
   const others = cfg.people.filter(o => o.id !== p.id);
-  let html = `<button class="btn ${p.hear_media !== false ? "on" : ""}" data-k="hear_media" title="The sound from the device: movie, show, game">Device</button>`;
+  let html = lrow("hear_media", "", p.hear_media !== false, "Device", p.media_vol ?? 100, "Everything the laptop plays");
+  const keys = Object.keys(apps);
+  if (appsOk && keys.length) {
+    html += `<div class="sub">` + keys.map(k => {
+      const a = (p.apps || {})[k] || {};
+      return lrow("app", `data-app="${esc(k)}"`, a.on !== false, apps[k].name, a.vol ?? 100, apps[k].name + (apps[k].active ? " (playing)" : ""));
+    }).join("") + `</div>`;
+  }
   if (others.length) {
-    html += `<button class="btn ${p.hear_voices === "all" ? "on" : ""}" data-k="hear_all" title="Hear everyone who talks, including people added later">Everyone</button>`;
+    html += `<div class="chips"><button class="btn ${p.hear_voices === "all" ? "on" : ""}" data-k="hear_all" title="Hear everyone who talks, including people added later">Everyone</button></div>`;
     for (const o of others) {
-      const noMic = !o.mic ? " (no mic yet)" : "";
-      html += `<button class="btn ${hears(p, o.id) ? "on" : ""}" data-k="hear_one" data-who="${o.id}" title="Hear ${esc(o.name)}${noMic}">${esc(o.name)}</button>`;
+      html += lrow("hear_one", `data-who="${o.id}"`, hears(p, o.id), o.name, (p.hear_vol || {})[o.id] ?? 100, "Hear " + o.name + (o.mic ? "" : " (no mic yet)"));
     }
   }
   return html;
@@ -156,7 +178,7 @@ function card(p) {
       <button class="btn ${!p.mic ? "" : p.mic_on ? "on" : "danger on"}" data-k="mic_on" title="Others hear this mic when it's on">${p.mic_on ? "Mic on" : "Mic muted"}</button></div>
     <div class="row"><span class="lbl">Mic level</span><div class="meter"><i data-k="mic_level"></i></div>
       <button class="btn" data-k="test" title="Hear your own mic for 5 seconds">Test mic</button></div>
-    <div><div class="lbl" style="margin-bottom:6px">Listen to</div><div class="chips">${listenChips(p)}</div></div>
+    <div><div class="lbl" style="margin-bottom:6px">Listen to</div><div class="lrows">${listenRows(p)}</div></div>
     ${micHF && p.mic_on ? `<div class="note warn">Bluetooth mic on: these headphones are in phone-call mode, so your sound now plays through the call channel (lower quality) instead of going silent. Mute the mic to get full quality back, or pick the laptop mic instead.</div>`
       : micHF ? `<div class="note warn">This is a Bluetooth headset mic. Turning it on switches those headphones to phone-call quality, so its level only shows while it's on or being tested. The laptop mic or a wired/USB mic avoids that.</div>` : ""}
     <div class="status" data-k="status"></div>
@@ -202,6 +224,10 @@ function render() {
   $("duck").className = "btn " + (cfg.settings.duck ? "on" : "");
   $("voiceVol").value = cfg.settings.voice_volume; $("voiceVolOut").textContent = cfg.settings.voice_volume + "%";
   $("gate").value = cfg.settings.gate_db; $("gateOut").textContent = cfg.settings.gate_db + " dB";
+  const kt = cfg.settings.keys_target ?? "room";
+  $("keysTarget").innerHTML = [["room", "Room speakers"], ...cfg.people.map(p => [p.id, p.name]), ["", "Nobody"]]
+    .map(([v, n]) => `<option value="${esc(v)}" ${v === kt ? "selected" : ""}>${esc(n)}</option>`).join("");
+  $("keysTarget").disabled = !auto.active;
   sourceNote();
 }
 
@@ -252,6 +278,14 @@ document.addEventListener("input", e => {
   if (!c || !k) return;
   const p = person(c.dataset.id);
   if (k === "name") p.name = e.target.value;
+  if (k.endsWith("_vol")) {
+    const v = +e.target.value, t = e.target.dataset;
+    if (k === "hear_media_vol") p.media_vol = v;
+    if (k === "app_vol") { p.apps = p.apps || {}; (p.apps[t.app] = p.apps[t.app] || {}).vol = v; }
+    if (k === "hear_one_vol") { p.hear_vol = p.hear_vol || {}; p.hear_vol[t.who] = v; }
+    const row = e.target.closest(".lrow");
+    if (!row.classList.contains("off")) row.querySelector(".pct").textContent = v + "%";
+  }
   if (k === "volume" || k === "delay") {
     p[k] = +e.target.value;
     c.querySelector(`[data-out="${k}"]`).textContent = p[k] + (k === "volume" ? "%" : " ms");
@@ -289,6 +323,7 @@ document.addEventListener("click", e => {
     p.mic_on = !p.mic_on;
   }
   if (k === "hear_media") p.hear_media = p.hear_media === false;
+  if (k === "app") { p.apps = p.apps || {}; const a = p.apps[b.dataset.app] = p.apps[b.dataset.app] || {}; a.on = a.on === false; }
   if (k === "hear_all") p.hear_voices = p.hear_voices === "all" ? [] : "all";
   if (k === "hear_one") {
     const others = cfg.people.filter(o => o.id !== p.id).map(o => o.id);
@@ -297,10 +332,11 @@ document.addEventListener("click", e => {
     list = list.includes(who) ? list.filter(id => id !== who) : [...list, who];
     p.hear_voices = list.length === others.length ? "all" : list;
   }
-  if (["mic_on", "hear_media", "hear_all", "hear_one"].includes(k)) { save(); render(); updateLive(); }
+  if (["mic_on", "hear_media", "hear_all", "hear_one", "app"].includes(k)) { save(); render(); updateLive(); }
 });
 
 $("source").onchange = e => { cfg.source = findDev(devices.speakers, e.target.value); save(); render(); };
+$("keysTarget").onchange = e => { cfg.settings.keys_target = e.target.value; save(); };
 $("autoRoute").onclick = () => { cfg.auto_route = !cfg.auto_route; save(); render(); };
 $("running").onclick = () => { cfg.running = !cfg.running; save(); render(); };
 $("duck").onclick = () => { cfg.settings.duck = !cfg.settings.duck; save(); render(); };
@@ -343,6 +379,16 @@ async function poll() {
     const wasActive = auto.active;
     auto = st.auto || {active: false}; effSrc = st.effective_source;
     if (cfg && wasActive !== auto.active) devicesChanged = true;  // redraw: room strip vs original device
+    apps = st.status.apps || {}; appsOk = st.status.apps_supported !== false;
+    const aSig = JSON.stringify(Object.keys(apps)) + appsOk;
+    if (cfg && aSig !== appsSig) devicesChanged = true;
+    appsSig = aSig;
+    const ke = st.keys_event;  // volume keys / HS80 wheel changed someone's volume
+    if (cfg && ke && keysSeq !== null && ke.seq !== keysSeq) {
+      const t = ke.id === "room" ? cfg.room : person(ke.id);
+      if (t) { t.volume = ke.volume; t.mute = ke.mute; devicesChanged = true; }
+    }
+    keysSeq = ke ? ke.seq : 0;
     const newSig = JSON.stringify(st.devices);
     if (!cfg) { cfg = st.config; devices = st.devices; sig = newSig; render(); }
     else if (newSig !== sig) { devices = st.devices; sig = newSig; devicesChanged = true; }

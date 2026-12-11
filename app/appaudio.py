@@ -1,0 +1,226 @@
+"""Sound per app: which apps play sound, and recording one app on its own.
+
+Windows can record a single program's sound ("process loopback"). Officially
+that needs a newer Windows build, but it works on Windows 10 22H2 too. If it
+doesn't on some PC, `supported()` turns False and the panel hides the app list.
+"""
+
+import ctypes
+import os
+import sys
+import threading
+import time
+from ctypes import (POINTER, Structure, byref, c_int, c_longlong, c_uint16, c_uint32, c_ulong,
+                    c_ulonglong, c_ubyte, c_void_p)
+
+import numpy as np
+import soundcard  # noqa: F401  must load first (COM mode), see devvol.py
+
+sys.coinit_flags = 0
+
+import comtypes  # noqa: E402
+from comtypes import COMMETHOD, GUID, HRESULT, IUnknown, COMObject  # noqa: E402
+
+try:
+    import psutil
+    from comtypes import CLSCTX_ALL
+    from pycaw.pycaw import AudioUtilities, IAudioSessionControl2, IAudioSessionManager2
+except Exception:  # pycaw missing: no app list
+    AudioUtilities = None
+
+SR = 48000
+
+FRIENDLY = {"msedge": "Edge", "chrome": "Chrome", "firefox": "Firefox", "opera": "Opera", "brave": "Brave",
+            "stremio": "Stremio", "stremio-shell-ng": "Stremio", "stremio-runtime": "Stremio",
+            "discord": "Discord", "spotify": "Spotify", "vlc": "VLC", "steam": "Steam",
+            "teams": "Teams", "ms-teams": "Teams", "zoom": "Zoom", "whatsapp": "WhatsApp"}
+
+
+def app_key(exe):
+    """'Stremio-Shell-NG.exe' -> 'stremio-shell-ng'. One key per program."""
+    return exe.lower().removesuffix(".exe")
+
+
+def app_name(key, display=""):
+    if key in FRIENDLY:
+        return FRIENDLY[key]
+    if display and not display.startswith("@"):
+        return display
+    return key.replace("-", " ").replace("_", " ").title()
+
+
+def list_apps(dev_id):
+    """Programs with a sound session on this device: {key: {"name", "pids", "active"}}."""
+    if AudioUtilities is None or not dev_id:
+        return {}
+    apps = {}
+    try:
+        dev = AudioUtilities.GetDeviceEnumerator().GetDevice(dev_id)
+        mgr = dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
+        en = mgr.GetSessionEnumerator()
+        for i in range(en.GetCount()):
+            c = en.GetSession(i).QueryInterface(IAudioSessionControl2)
+            pid = c.GetProcessId()
+            state = c.GetState()  # 0 inactive, 1 playing, 2 expired
+            if not pid or state == 2 or pid == os.getpid():
+                continue
+            try:
+                exe = psutil.Process(pid).name()
+            except Exception:
+                continue
+            key = app_key(exe)
+            a = apps.setdefault(key, {"name": app_name(key, c.GetDisplayName() or ""), "pids": [], "active": False})
+            a["pids"].append(pid)
+            a["active"] = a["active"] or state == 1
+    except Exception:
+        return {}
+    return apps
+
+
+# --- process loopback ---------------------------------------------------------
+
+class WAVEFORMATEX(Structure):
+    _fields_ = [("wFormatTag", c_uint16), ("nChannels", c_uint16), ("nSamplesPerSec", c_uint32),
+                ("nAvgBytesPerSec", c_uint32), ("nBlockAlign", c_uint16), ("wBitsPerSample", c_uint16),
+                ("cbSize", c_uint16)]
+
+
+class IAudioCaptureClient(IUnknown):
+    _iid_ = GUID("{C8ADBD64-E71E-48a0-A4DE-185C395CD317}")
+    _methods_ = [
+        COMMETHOD([], HRESULT, "GetBuffer", (["out"], POINTER(POINTER(c_ubyte)), "ppData"),
+                  (["out"], POINTER(c_uint32), "frames"), (["out"], POINTER(c_uint32), "flags"),
+                  (["out"], POINTER(c_ulonglong), "devpos"), (["out"], POINTER(c_ulonglong), "qpc")),
+        COMMETHOD([], HRESULT, "ReleaseBuffer", (["in"], c_uint32, "frames")),
+        COMMETHOD([], HRESULT, "GetNextPacketSize", (["out"], POINTER(c_uint32), "frames")),
+    ]
+
+
+class IAudioClient(IUnknown):
+    _iid_ = GUID("{1CB9AD4C-DBFA-4c32-B178-C2F568A703B2}")
+    _methods_ = [
+        COMMETHOD([], HRESULT, "Initialize", (["in"], c_int, "mode"), (["in"], c_ulong, "flags"),
+                  (["in"], c_longlong, "dur"), (["in"], c_longlong, "per"),
+                  (["in"], POINTER(WAVEFORMATEX), "fmt"), (["in"], POINTER(GUID), "sess")),
+        COMMETHOD([], HRESULT, "GetBufferSize", (["out"], POINTER(c_uint32), "n")),
+        COMMETHOD([], HRESULT, "GetStreamLatency", (["out"], POINTER(c_longlong), "l")),
+        COMMETHOD([], HRESULT, "GetCurrentPadding", (["out"], POINTER(c_uint32), "n")),
+        COMMETHOD([], HRESULT, "IsFormatSupported", (["in"], c_int, "m"), (["in"], POINTER(WAVEFORMATEX), "f"),
+                  (["out"], POINTER(POINTER(WAVEFORMATEX)), "c")),
+        COMMETHOD([], HRESULT, "GetMixFormat", (["out"], POINTER(POINTER(WAVEFORMATEX)), "f")),
+        COMMETHOD([], HRESULT, "GetDevicePeriod", (["out"], POINTER(c_longlong), "a"), (["out"], POINTER(c_longlong), "b")),
+        COMMETHOD([], HRESULT, "Start"),
+        COMMETHOD([], HRESULT, "Stop"),
+        COMMETHOD([], HRESULT, "Reset"),
+        COMMETHOD([], HRESULT, "SetEventHandle", (["in"], c_void_p, "h")),
+        COMMETHOD([], HRESULT, "GetService", (["in"], POINTER(GUID), "riid"), (["out"], POINTER(c_void_p), "ppv")),
+    ]
+
+
+class IActivateAudioInterfaceAsyncOperation(IUnknown):
+    _iid_ = GUID("{72A22D78-CDE4-431D-B8CC-843A71199B6D}")
+    _methods_ = [COMMETHOD([], HRESULT, "GetActivateResult", (["out"], POINTER(HRESULT), "hr"),
+                           (["out"], POINTER(POINTER(IUnknown)), "unk"))]
+
+
+class IActivateAudioInterfaceCompletionHandler(IUnknown):
+    _iid_ = GUID("{41D949AB-9862-444A-80F6-C261334DA5EB}")
+    _methods_ = [COMMETHOD([], HRESULT, "ActivateCompleted",
+                           (["in"], POINTER(IActivateAudioInterfaceAsyncOperation), "op"))]
+
+
+class IAgileObject(IUnknown):
+    _iid_ = GUID("{94ea2b94-e9cc-49e0-c0ff-ee64ca8f5b90}")
+    _methods_ = []
+
+
+class _Handler(COMObject):
+    _com_interfaces_ = [IActivateAudioInterfaceCompletionHandler, IAgileObject]
+
+    def __init__(self):
+        super().__init__()
+        self.done = threading.Event()
+        self.client = None
+        self.error = None
+
+    def ActivateCompleted(self, op):
+        try:
+            hr, unk = op.GetActivateResult()
+            if hr < 0:
+                self.error = f"activate failed ({hr & 0xFFFFFFFF:#x})"
+            else:
+                self.client = unk.QueryInterface(IAudioClient)
+        except Exception as e:
+            self.error = repr(e)
+        self.done.set()
+        return 0
+
+
+class _PROPVARIANT_BLOB(Structure):
+    _fields_ = [("vt", c_uint16), ("r1", c_uint16), ("r2", c_uint16), ("r3", c_uint16),
+                ("cbSize", c_ulong), ("pBlobData", c_void_p)]
+
+
+class _ACT_PARAMS(Structure):
+    _fields_ = [("ActivationType", c_int), ("TargetProcessId", c_uint32), ("Mode", c_int)]
+
+
+_supported = None
+
+
+def supported():
+    return _supported is not False
+
+
+class ProcessRecorder:
+    """Records the sound of one program (and its child processes), 48 kHz stereo float."""
+
+    def __init__(self, pid):
+        global _supported
+        ctypes.windll.ole32.CoInitializeEx(None, 0)  # this thread: same COM mode as the rest
+        params = _ACT_PARAMS(1, pid, 0)  # 1 = process loopback, 0 = include this process tree
+        self._params = params
+        pv = _PROPVARIANT_BLOB(65, 0, 0, 0, ctypes.sizeof(params), ctypes.cast(byref(params), c_void_p))
+        h = _Handler()
+        op = POINTER(IActivateAudioInterfaceAsyncOperation)()
+        fn = ctypes.windll.Mmdevapi.ActivateAudioInterfaceAsync
+        fn.restype = HRESULT
+        try:
+            fn(ctypes.c_wchar_p("VAD\\Process_Loopback"), byref(IAudioClient._iid_), byref(pv),
+               h.QueryInterface(IActivateAudioInterfaceCompletionHandler), byref(op))
+        except Exception:
+            _supported = False
+            raise
+        if not h.done.wait(5) or h.error:
+            _supported = False
+            raise RuntimeError(h.error or "activation timed out")
+        _supported = True
+        self.client = h.client
+        fmt = WAVEFORMATEX(3, 2, SR, SR * 8, 8, 32, 0)  # float32 stereo
+        # loopback | auto-convert format | better resampling
+        self.client.Initialize(0, 0x00020000 | 0x80000000 | 0x08000000, 2_000_000, 0, byref(fmt), None)
+        self.cap = ctypes.cast(self.client.GetService(byref(IAudioCaptureClient._iid_)), POINTER(IAudioCaptureClient))
+        self.client.Start()
+
+    def read(self):
+        """Everything recorded since the last call (may be empty)."""
+        parts = []
+        while True:
+            n = self.cap.GetNextPacketSize()
+            if not n:
+                break
+            data, frames, flags, _, _ = self.cap.GetBuffer()
+            if frames:
+                if flags & 2:  # silent packet
+                    parts.append(np.zeros((frames, 2), np.float32))
+                else:
+                    a = np.ctypeslib.as_array(ctypes.cast(data, POINTER(ctypes.c_float)), shape=(frames * 2,))
+                    parts.append(a.reshape(frames, 2).copy())
+            self.cap.ReleaseBuffer(frames)
+        return np.concatenate(parts) if parts else None
+
+    def close(self):
+        try:
+            self.client.Stop()
+        except Exception:
+            pass

@@ -22,6 +22,8 @@ import numpy as np
 import soundcard as sc
 from scipy import signal
 
+import appaudio
+
 warnings.filterwarnings("ignore", module="soundcard")
 
 SR = 48000          # sample rate for everything
@@ -210,8 +212,13 @@ class SourceThread(Worker):
                         elif d.shape[1] > 2:
                             d = d[:, :2]
                         self.level = max(float(np.abs(d).max()) if len(d) else 0.0, self.level * 0.9)
-                        for out in self.engine.output_list():
-                            out.media.write(d)
+                        outs = self.engine.output_list()
+                        blocks = self.engine.read_app_blocks() if any(o.app_mode for o in outs) else None
+                        for out in outs:
+                            if out.app_mode and blocks is not None:
+                                out.media.write(out.app_mix(blocks))
+                            else:
+                                out.media.write(d)
             except Exception as e:  # device unplugged, driver hiccup...
                 self.status = f"error: {e}"
                 time.sleep(2)
@@ -269,6 +276,72 @@ class MicThread(Worker):
                 time.sleep(2)
 
 
+class AppCaptureThread(Worker):
+    """Records one program's sound on its own (all its processes) into a ring."""
+
+    def __init__(self, engine, key, pids):
+        super().__init__(engine, f"app-{key}")
+        self.key, self.pids = key, list(pids)
+        self.ring = Ring(1.0)
+        self.primed = False
+        self.stats = {"under": 0, "drop": 0, "reads": 0}
+
+    def run(self):
+        recs = []
+        try:
+            for pid in self.pids:
+                try:
+                    recs.append(appaudio.ProcessRecorder(pid))
+                except Exception as e:
+                    self.status = f"error: {e}"
+            if not recs:
+                return
+            self.status = "ok"
+            while not self.stop_flag.is_set():
+                parts = [r.read() for r in recs]
+                parts = [x for x in parts if x is not None and len(x)]
+                if parts:
+                    n = min(len(x) for x in parts)
+                    self.ring.write(sum(x[:n] for x in parts))
+                time.sleep(0.004)
+        finally:
+            for r in recs:
+                r.close()
+
+    def take(self):
+        """One block, or None while it's filling up."""
+        avail = self.ring.available()
+        if avail > 0.12 * SR:  # got ahead: catch up
+            self.stats["drop"] += 1
+            self.ring.drop(avail - int(0.03 * SR))
+            avail = self.ring.available()
+        if not self.primed:
+            if avail < 3 * BLOCK:  # 30 ms cushion: app sound arrives in uneven bursts
+                return None
+            self.primed = True
+        d, got = self.ring.read(BLOCK)
+        self.stats["reads"] += 1
+        if got < BLOCK:
+            self.stats["under"] += 1
+            self.primed = False
+        return d
+
+
+def app_gain(p, key):
+    a = (p.get("apps") or {}).get(key) or {}
+    if a.get("on") is False:
+        return 0.0
+    return (float(a.get("vol", 100)) / 100) ** 2
+
+
+def wants_app_mix(p, keys):
+    """True when this person turned an app off or changed its volume."""
+    for k, a in (p.get("apps") or {}).items():
+        if k in keys and (a.get("on") is False or int(a.get("vol", 100)) != 100):
+            return True
+    return False
+
+
 class OutputThread(Worker):
     """Plays the mix for one person on their device."""
 
@@ -289,6 +362,16 @@ class OutputThread(Worker):
         self.sos_state = np.zeros((VOICE_SOS.shape[0], 2, 2))
         self.comp_db = 0.0
         self.duck = 1.0
+        self.app_mode = False
+
+    def app_mix(self, blocks):
+        p = self.person()
+        mix = np.zeros((BLOCK, 2), np.float32)
+        for key, b in blocks.items():
+            g = app_gain(p, key)
+            if g and b is not None:
+                mix += b * g
+        return mix
 
     def person(self):
         return self.engine.person(self.pid)
@@ -371,7 +454,7 @@ class OutputThread(Worker):
             d, got = ring.read(BLOCK)
             if got < BLOCK:
                 self.primed[mic_pid] = False
-            mix += d
+            mix += d * (float((self.person().get("hear_vol") or {}).get(mic_pid, 100)) / 100) ** 2
         return mix
 
     def _voice_boost(self, x):
@@ -405,7 +488,9 @@ class OutputThread(Worker):
         talking = float(np.abs(voices).max()) > 0.003
         duck_target = 0.35 if (talking and st.get("duck", True)) else 1.0
         self.duck += (duck_target - self.duck) * (0.3 if duck_target < self.duck else 0.05)
-        out = media * (vol * self.duck) + voices * (float(st.get("voice_volume", 100)) / 100) ** 2 * 1.5
+        dev = (float(p.get("media_vol", 100)) / 100) ** 2
+        # Volume is the person's master: device sound and voices both follow it
+        out = (media * (dev * self.duck) + voices * (float(st.get("voice_volume", 100)) / 100) ** 2 * 1.5) * vol
         if p.get("mute"):
             out[:] = 0
         peak = float(np.abs(out).max())
@@ -423,6 +508,8 @@ class Engine:
         self.outputs = {}
         self.mics = {}
         self.tests = {}  # person id -> time their Test mic ends
+        self.apps = {}  # programs playing on the source: key -> {"name", "pids", "active"}
+        self.app_captures = {}
         self.devices = []  # speaker list from list_devices(), kept fresh by main.py
 
     # --- read access for the worker threads -------------------------------
@@ -516,6 +603,40 @@ class Engine:
                     self.mics[pid] = m
                     m.start()
 
+            self._update_apps(running, people)
+
+    # --- sound per app -------------------------------------------------------
+    def set_apps(self, apps):
+        """Called every couple of seconds with the programs that play on the source."""
+        if {k: sorted(v["pids"]) for k, v in apps.items()} != {k: sorted(v["pids"]) for k, v in self.apps.items()}:
+            self.apps = apps
+            if self.cfg:
+                self.apply(self.cfg)
+        else:
+            self.apps = apps
+
+    def read_app_blocks(self):
+        return {k: c.take() for k, c in list(self.app_captures.items())}
+
+    def _update_apps(self, running, people):
+        keys = set(self.apps)
+        needed = running and appaudio.supported() and any(wants_app_mix(p, keys) for p in people.values())
+        for key in list(self.app_captures):
+            c = self.app_captures[key]
+            a = self.apps.get(key)
+            if not needed or not a or sorted(a["pids"]) != sorted(c.pids):
+                c.stop()
+                del self.app_captures[key]
+        if needed:
+            for key, a in self.apps.items():
+                if key not in self.app_captures:
+                    c = AppCaptureThread(self, key, a["pids"])
+                    self.app_captures[key] = c
+                    c.start()
+        for pid, o in self.outputs.items():
+            p = people.get(pid)
+            o.app_mode = bool(needed and p and wants_app_mix(p, keys))
+
     def _wants_mic(self, p):
         """Open the mic when it's on or being tested, and while muted too so its
         level shows. Not Bluetooth Hands-Free mics while muted: opening those
@@ -550,7 +671,8 @@ class Engine:
             self.apply(self.cfg)
 
     def status(self):
-        st = {"source": None, "people": {}}
+        st = {"source": None, "people": {}, "apps_supported": appaudio.supported(),
+              "apps": {k: {"name": v["name"], "active": v["active"]} for k, v in self.apps.items()}}
         if self.source:
             st["source"] = {"status": self.source.status, "level": round(self.source.level, 3)}
         for p in list(self.cfg.get("people", [])) + [{"id": "room"}]:

@@ -22,6 +22,7 @@ sys.path.insert(0, HERE)
 
 import engine as eng  # noqa: E402
 import devvol  # noqa: E402  (after engine: import order matters for Windows COM)
+import appaudio  # noqa: E402
 import updater  # noqa: E402
 from version import APP_NAME, VERSION  # noqa: E402
 
@@ -55,6 +56,10 @@ def migrate(cfg):
         p.setdefault("mic_on", False)
         p.setdefault("hear_media", True)
         p.setdefault("hear_voices", "all")
+        p.setdefault("media_vol", 100)   # how loud the device sound is, for this person
+        p.setdefault("hear_vol", {})     # person id -> how loud that voice is, for this person
+        p.setdefault("apps", {})         # app key -> {"on", "vol"}, for this person
+    cfg.setdefault("settings", {}).setdefault("keys_target", "room")  # volume keys: room speakers
     cfg.setdefault("auto_route", True)
     cfg.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
     return cfg
@@ -172,6 +177,56 @@ class App:
                     self.route_error = f"Couldn't switch Windows' output: {e}"
                     log(self.route_error)
 
+    # --- volume keys -----------------------------------------------------------
+    # With automatic routing, volume keys (and headsets like the HS80 whose wheel
+    # sends volume keys) change the silent virtual device. The app turns that
+    # into the chosen person's own volume, then puts the virtual device back at 50%.
+
+    keys_event = None
+    keys_armed = None
+
+    def volume_keys(self):
+        target = self.config.get("settings", {}).get("keys_target")
+        if not target or not self.auto_active():
+            self.keys_armed = None
+            return
+        v = self.virtual()
+        st = devvol.get(v["id"])
+        if "error" in st:
+            return
+        if self.keys_armed != (v["id"], target):  # start from the middle, so both keys work
+            try:
+                devvol.set_volume(v["id"], 50)
+                devvol.set_mute(v["id"], False)
+                self.keys_armed = (v["id"], target)
+            except Exception:
+                pass
+            return
+        if target == "room":
+            p = self.config.setdefault("room", {})
+            p.setdefault("id", "room")
+        else:
+            p = next((x for x in self.config.get("people", []) if x["id"] == target), None)
+        if not p:
+            return
+        changed = False
+        if st["volume"] != 50:
+            p["volume"] = max(0, min(150, int(p.get("volume", 70)) + round((st["volume"] - 50) * 1.5)))
+            changed = True
+        if st["mute"]:
+            p["mute"] = not p.get("mute")
+            changed = True
+        if changed:
+            try:
+                devvol.set_volume(v["id"], 50)
+                devvol.set_mute(v["id"], False)
+            except Exception:
+                pass
+            seq = (self.keys_event or {}).get("seq", 0) + 1
+            self.keys_event = {"seq": seq, "id": p["id"], "volume": p["volume"], "mute": bool(p.get("mute"))}
+            self.save_config()
+            self.apply()
+
     def restore_route(self):
         with self.route_lock:
             if not self.route.get("routed"):
@@ -223,6 +278,7 @@ class App:
                 "auto": {"active": auto, "virtual": v, "error": self.route_error},
                 "effective_source": self.effective().get("source"),
                 "source_volume": devvol.get(src) if (src and not auto) else None,
+                "keys_event": self.keys_event,
                 "update": self.update_info, "update_error": self.update_error}
 
     def check_update(self):
@@ -369,6 +425,8 @@ def background():
             last_dev = now
         if int(now) % 2 == 0:
             APP.route_tick()  # something switched Windows' output away: take it back
+            APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id")))
+        APP.volume_keys()
         APP.engine.expire_tests()
         # window closed (and not just reloaded): stop
         if APP.closing_at and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:
