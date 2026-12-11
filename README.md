@@ -1,0 +1,59 @@
+# Watch Party Audio
+
+Watch a movie on one laptop, and everyone listens on their own headphones.
+
+Each person picks their own device (Bluetooth, USB, wired, jack, adapter: anything Windows lists as a speaker or headphones) and gets their own **volume**, **delay** (to line everyone up), **voice boost** (clearer dialogue) and **mute**. People with a mic can talk to each other (one **Mic on / Mic muted** button), and under **Listen to** everyone picks what they hear: the **Movie**, **Everyone**, or just the people they choose.
+
+![The panel: one card per person](docs/panel.jpg)
+
+## Install
+
+1. Download `WatchPartyAudio.zip` from the [latest release](https://github.com/BrentDeGeest/watch-party-audio/releases/latest) and unzip it.
+2. Double-click **Install.bat**.
+
+It installs Python if needed, puts the app in `%LOCALAPPDATA%\Programs\Watch Party Audio`, adds Desktop and Start menu shortcuts, and starts it. No admin rights needed.
+
+Or in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/BrentDeGeest/watch-party-audio/main/install.ps1 | iex"
+```
+
+## Updating
+
+Click **Check for updates** at the bottom of the panel, then **Install update**. Your settings are kept (they live in `%APPDATA%\WatchPartyAudio`).
+
+## How to set it up
+
+1. **Sound from**: pick the device Windows plays the movie on.
+   - Simple: leave it on the TV. The TV plays as normal, and the panel copies the sound to everyone's headphones.
+   - Best: in Windows sound settings, set the output to a silent virtual device (for example *VoiceMeeter Input*), pick that in **Sound from**, and add the TV as a person too. Now the TV also gets its own volume, delay and voice boost.
+2. **Add person** for everyone, and pick where they hear it.
+3. If someone hears the sound **before** someone else, give the earlier one some **Delay** until it lines up. Bluetooth is usually 150–250 ms behind wired.
+
+### Good to know
+
+- **Bluetooth mics**: a Bluetooth headset can't play good sound and use its mic at the same time. Using its mic switches it to phone-call quality. Use a wired or USB mic for talking. The panel warns you.
+- **Several Bluetooth headphones** share one Bluetooth chip. Two usually works; three or more can stutter. Connect the soundbar by cable (HDMI ARC or optical) to keep Bluetooth free, or use USB Bluetooth transmitters (each one shows up as its own device).
+- The panel adds about 50 ms on top of each device's own delay, and grows that buffer by itself if a device stutters.
+
+## Uninstall
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Watch Party Audio\install.ps1" -Uninstall
+```
+
+## For developers
+
+- `app/engine.py`: the audio engine (loopback capture, per-person mix, clock-drift correction, mic gate)
+- `app/main.py`: local web server (127.0.0.1 only) and window
+- `app/ui/index.html`: the panel
+- `Watch Party Audio (dev).bat`: run from the source folder
+
+Release a new version (builds the zip and uploads it as a GitHub release, using the GitHub CLI):
+
+```powershell
+.\tools\release.ps1 1.0.1 "What changed"
+```
+
+MIT license.

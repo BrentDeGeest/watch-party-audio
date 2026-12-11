@@ -1,0 +1,479 @@
+"""Audio engine: copies what the laptop plays to many output devices,
+each with its own volume, delay and voice boost, and mixes in microphones
+so people can talk to each other.
+
+How the sound flows:
+  source device (loopback) --> SourceThread --> one "media" ring per listener
+  each mic --> MicThread (noise gate) --> one "voice" ring per listener who has Listen on
+  OutputThread per listener: reads its rings, applies settings, plays on its device
+
+Every device runs on its own clock, so each OutputThread nudges its playback
+speed by a tiny amount (well under 1%) to keep its buffer at the target size.
+That keeps a 3-hour movie in sync without crackles.
+"""
+
+import math
+import threading
+import time
+import warnings
+
+import numpy as np
+import soundcard as sc
+from scipy import signal
+
+warnings.filterwarnings("ignore", module="soundcard")
+
+SR = 48000          # sample rate for everything
+BLOCK = 480         # 10 ms per processing block
+MAX_DELAY_MS = 600
+
+VIRTUAL_HINTS = ("voicemeeter", "steam streaming", "cable", "virtual")
+
+
+def is_virtual(name):
+    n = name.lower()
+    return any(h in n for h in VIRTUAL_HINTS)
+
+
+def is_handsfree(name):
+    # Bluetooth headsets in "phone call mode" show up with this in their name.
+    return "hands-free" in name.lower() or "handsfree" in name.lower()
+
+
+def list_devices():
+    speakers = []
+    for s in sc.all_speakers():
+        speakers.append({"id": s.id, "name": s.name,
+                         "virtual": is_virtual(s.name), "handsfree": is_handsfree(s.name)})
+    mics = []
+    for m in sc.all_microphones():
+        if is_virtual(m.name):
+            continue
+        mics.append({"id": m.id, "name": m.name, "handsfree": is_handsfree(m.name)})
+    try:
+        default = sc.default_speaker().id
+    except Exception:
+        default = None
+    return {"speakers": speakers, "mics": mics, "default_speaker": default}
+
+
+def _find(devices, dev_id, dev_name):
+    for d in devices:
+        if d.id == dev_id:
+            return d
+    if dev_name:  # ids can change after re-pairing; fall back to the name
+        for d in devices:
+            if d.name == dev_name:
+                return d
+    return None
+
+
+class Ring:
+    """Thread-safe FIFO of audio frames."""
+
+    def __init__(self, seconds=3.0, channels=2):
+        self.cap = int(SR * seconds)
+        self.buf = np.zeros((self.cap, channels), np.float32)
+        self.r = 0
+        self.n = 0
+        self.lock = threading.Lock()
+
+    def write(self, d):
+        with self.lock:
+            m = len(d)
+            if m >= self.cap:
+                d, m = d[-self.cap:], self.cap
+            over = self.n + m - self.cap
+            if over > 0:  # full: forget the oldest audio
+                self.r = (self.r + over) % self.cap
+                self.n -= over
+            w = (self.r + self.n) % self.cap
+            k = min(m, self.cap - w)
+            self.buf[w:w + k] = d[:k]
+            if k < m:
+                self.buf[:m - k] = d[k:]
+            self.n += m
+
+    def read(self, m):
+        out = np.zeros((m, self.buf.shape[1]), np.float32)
+        with self.lock:
+            k = min(m, self.n)
+            a = min(k, self.cap - self.r)
+            out[:a] = self.buf[self.r:self.r + a]
+            if a < k:
+                out[a:k] = self.buf[:k - a]
+            self.r = (self.r + k) % self.cap
+            self.n -= k
+        return out, k
+
+    def available(self):
+        return self.n
+
+    def drop(self, m):
+        with self.lock:
+            m = min(m, self.n)
+            self.r = (self.r + m) % self.cap
+            self.n -= m
+
+    def pad_front(self, m):
+        """Insert silence before the next frame to be read (adds delay now)."""
+        with self.lock:
+            m = min(m, self.cap - self.n)
+            self.r = (self.r - m) % self.cap
+            end = self.r + m
+            if end <= self.cap:
+                self.buf[self.r:end] = 0
+            else:
+                self.buf[self.r:] = 0
+                self.buf[:end - self.cap] = 0
+            self.n += m
+
+    def clear(self):
+        with self.lock:
+            self.r = 0
+            self.n = 0
+
+
+def _peaking(f0, gain_db, q):
+    a = 10 ** (gain_db / 40)
+    w0 = 2 * math.pi * f0 / SR
+    alpha = math.sin(w0) / (2 * q)
+    b = [1 + alpha * a, -2 * math.cos(w0), 1 - alpha * a]
+    den = [1 + alpha / a, -2 * math.cos(w0), 1 - alpha / a]
+    return signal.tf2sos(b, den)
+
+
+# Voice boost EQ: cut rumble below 120 Hz, lift the speech range around 2.5 kHz.
+VOICE_SOS = np.vstack([signal.butter(2, 120, "highpass", fs=SR, output="sos"),
+                       _peaking(2500, 5.0, 0.9)])
+
+
+class Worker(threading.Thread):
+    def __init__(self, engine, name):
+        super().__init__(daemon=True, name=name)
+        self.engine = engine
+        self.stop_flag = threading.Event()
+        self.status = "starting"
+
+    def stop(self):
+        self.stop_flag.set()
+
+
+class SourceThread(Worker):
+    """Records what's playing on the source device and hands it to every listener."""
+
+    def __init__(self, engine, dev_id, dev_name):
+        super().__init__(engine, "source")
+        self.dev_id, self.dev_name = dev_id, dev_name
+        self.level = 0.0
+
+    def run(self):
+        while not self.stop_flag.is_set():
+            try:
+                spk = _find(sc.all_speakers(), self.dev_id, self.dev_name)
+                if spk is None:
+                    self.status = "source device not found"
+                    time.sleep(2)
+                    continue
+                mic = sc.get_microphone(spk.id, include_loopback=True)
+                with mic.recorder(samplerate=SR, channels=2, blocksize=BLOCK) as rec:
+                    self.status = "ok"
+                    while not self.stop_flag.is_set():
+                        d = rec.record(numframes=BLOCK).astype(np.float32, copy=False)
+                        if d.ndim == 1:
+                            d = np.stack([d, d], 1)
+                        elif d.shape[1] == 1:
+                            d = np.repeat(d, 2, 1)
+                        elif d.shape[1] > 2:
+                            d = d[:, :2]
+                        self.level = max(float(np.abs(d).max()) if len(d) else 0.0, self.level * 0.9)
+                        for out in self.engine.output_list():
+                            out.media.write(d)
+            except Exception as e:  # device unplugged, driver hiccup...
+                self.status = f"error: {e}"
+                time.sleep(2)
+
+
+class MicThread(Worker):
+    """Records one person's mic, gates out silence and sends it to listeners."""
+
+    def __init__(self, engine, pid, dev_id, dev_name):
+        super().__init__(engine, f"mic-{pid}")
+        self.pid = pid
+        self.dev_id, self.dev_name = dev_id, dev_name
+        self.level_db = -90.0
+        self.talking = False
+
+    def run(self):
+        hold = 0.0
+        gain = 0.0
+        while not self.stop_flag.is_set():
+            try:
+                mic = _find(sc.all_microphones(), self.dev_id, self.dev_name)
+                if mic is None:
+                    self.status = "mic not found"
+                    time.sleep(2)
+                    continue
+                with mic.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as rec:
+                    self.status = "ok"
+                    while not self.stop_flag.is_set():
+                        d = rec.record(numframes=BLOCK).astype(np.float32, copy=False)
+                        mono = d.mean(axis=1) if d.ndim == 2 else d
+                        rms = float(np.sqrt(np.mean(mono ** 2))) if len(mono) else 0.0
+                        self.level_db = 20 * math.log10(rms + 1e-9)
+                        if self.level_db > self.engine.settings().get("gate_db", -45):
+                            hold = 0.35  # keep the gate open a moment after you stop talking
+                        else:
+                            hold -= len(mono) / SR
+                        self.talking = hold > 0
+                        target = 1.0 if self.talking else 0.0
+                        ramp = np.linspace(gain, gain + (target - gain) * 0.5, len(mono), dtype=np.float32)
+                        gain = float(ramp[-1]) if len(ramp) else gain
+                        if gain < 0.001 and target == 0:
+                            continue
+                        st = np.repeat((mono * ramp)[:, None], 2, 1)
+                        for out in self.engine.output_list():
+                            if out.pid != self.pid and out.hears_voice(self.pid):
+                                out.voice_ring(self.pid).write(st)
+            except Exception as e:
+                self.status = f"error: {e}"
+                self.talking = False
+                time.sleep(2)
+
+
+class OutputThread(Worker):
+    """Plays the mix for one person on their device."""
+
+    def __init__(self, engine, pid, dev_id, dev_name):
+        super().__init__(engine, f"out-{pid}")
+        self.pid = pid
+        self.dev_id, self.dev_name = dev_id, dev_name
+        self.media = Ring(3.0)
+        self.voices = {}
+        self.voices_lock = threading.Lock()
+        self.primed = {}
+        self.level = 0.0
+        self.base_ms = 40.0      # safety buffer; grows by itself if the device stutters
+        self.underruns = []
+        self.fill = None
+        self.opened_at = time.time()
+        self.frac = 0.0
+        self.sos_state = np.zeros((VOICE_SOS.shape[0], 2, 2))
+        self.comp_db = 0.0
+        self.duck = 1.0
+
+    def person(self):
+        return self.engine.person(self.pid)
+
+    def hears_voice(self, mic_pid):
+        """'Listen to': everyone ("all") or a list of chosen people."""
+        hv = self.person().get("hear_voices", "all")
+        return hv == "all" or mic_pid in (hv or [])
+
+    def voice_ring(self, mic_pid):
+        with self.voices_lock:
+            ring = self.voices.get(mic_pid)
+            if ring is None:
+                ring = self.voices[mic_pid] = Ring(1.0)
+            return ring
+
+    def run(self):
+        while not self.stop_flag.is_set():
+            try:
+                spk = _find(sc.all_speakers(), self.dev_id, self.dev_name)
+                if spk is None:
+                    self.status = "device not connected"
+                    time.sleep(2)
+                    continue
+                with spk.player(samplerate=SR, channels=2, blocksize=BLOCK * 2) as player:
+                    self.status = "ok"
+                    self.media.clear()
+                    self.fill = None
+                    self.opened_at = time.time()
+                    while not self.stop_flag.is_set():
+                        player.play(self._next_block())
+            except Exception as e:
+                self.status = f"error: {e}"
+                time.sleep(2)
+
+    def _take_media(self, delay_ms):
+        target = (self.base_ms + delay_ms) / 1000 * SR
+        avail = self.media.available()
+        self.fill = avail if self.fill is None else 0.98 * self.fill + 0.02 * avail
+        err = self.fill - target
+        if abs(err) > 0.06 * SR:  # big change (start, delay slider moved): jump straight there
+            if err > 0:
+                self.media.drop(int(err))
+            else:
+                self.media.pad_front(int(-err))
+            self.fill = target
+            err = 0.0
+        # small drift: play up to 0.8% faster/slower until the buffer is back on target
+        ratio = 1.0 + max(-0.008, min(0.008, err / SR * 0.25))
+        exact = BLOCK * ratio + self.frac
+        need = int(round(exact))
+        self.frac = exact - need
+        raw, got = self.media.read(need)
+        if got < need and time.time() - self.opened_at > 3:  # ignore start-up hiccups
+            now = time.time()
+            self.underruns = [t for t in self.underruns if now - t < 10] + [now]
+            if len(self.underruns) >= 3 and self.base_ms < 160:
+                self.base_ms += 15
+                self.underruns = []
+        if need == BLOCK:
+            return raw
+        x_old = np.arange(need)
+        x_new = np.linspace(0, need - 1, BLOCK)
+        return np.stack([np.interp(x_new, x_old, raw[:, c]) for c in range(2)], 1).astype(np.float32)
+
+    def _take_voices(self):
+        mix = np.zeros((BLOCK, 2), np.float32)
+        with self.voices_lock:
+            rings = list(self.voices.items())
+        for mic_pid, ring in rings:
+            avail = ring.available()
+            if avail > 0.15 * SR:  # mic got ahead: catch up
+                ring.drop(avail - int(0.04 * SR))
+                avail = ring.available()
+            if not self.primed.get(mic_pid):
+                if avail >= 3 * BLOCK:
+                    self.primed[mic_pid] = True
+                else:
+                    continue
+            d, got = ring.read(BLOCK)
+            if got < BLOCK:
+                self.primed[mic_pid] = False
+            mix += d
+        return mix
+
+    def _voice_boost(self, x):
+        mid = (x[:, 0] + x[:, 1]) * 0.5
+        side = (x[:, 0] - x[:, 1]) * 0.5 * 0.55  # dialogue lives in the middle
+        x = np.stack([mid + side, mid - side], 1)
+        x, self.sos_state = signal.sosfilt(VOICE_SOS, x, axis=0, zi=self.sos_state)
+        # compressor: quiet parts up, explosions down
+        rms = float(np.sqrt(np.mean(x ** 2))) + 1e-9
+        lvl = 20 * math.log10(rms)
+        over = lvl + 28
+        target = (-over * (1 - 1 / 3) if over > 0 else 0.0) + 6
+        coef = 0.5 if target < self.comp_db else 0.03
+        new = self.comp_db + (target - self.comp_db) * coef
+        g = 10 ** (np.linspace(self.comp_db, new, len(x), dtype=np.float32) / 20)
+        self.comp_db = new
+        return (x * g[:, None]).astype(np.float32)
+
+    def _next_block(self):
+        p = self.person()
+        st = self.engine.settings()
+        media = self._take_media(float(p.get("delay", 0)))  # always read, so timing stays right
+        if not p.get("hear_media", True):
+            media = np.zeros_like(media)
+        elif p.get("boost"):
+            media = self._voice_boost(media)
+        else:
+            self.comp_db = 0.0
+        voices = self._take_voices()
+        vol = (float(p.get("volume", 70)) / 100) ** 2
+        talking = float(np.abs(voices).max()) > 0.003
+        duck_target = 0.35 if (talking and st.get("duck", True)) else 1.0
+        self.duck += (duck_target - self.duck) * (0.3 if duck_target < self.duck else 0.05)
+        out = media * (vol * self.duck) + voices * (float(st.get("voice_volume", 100)) / 100) ** 2 * 1.5
+        if p.get("mute"):
+            out[:] = 0
+        peak = float(np.abs(out).max())
+        if peak > 0.95:
+            out = np.tanh(out)
+        self.level = max(min(peak, 1.0), self.level * 0.85)
+        return out.astype(np.float32)
+
+
+class Engine:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.cfg = {"running": False, "people": [], "settings": {}}
+        self.source = None
+        self.outputs = {}
+        self.mics = {}
+
+    # --- read access for the worker threads -------------------------------
+    def person(self, pid):
+        for p in self.cfg.get("people", []):
+            if p.get("id") == pid:
+                return p
+        return {}
+
+    def settings(self):
+        return self.cfg.get("settings", {})
+
+    def output_list(self):
+        return list(self.outputs.values())
+
+    # --- apply a new config from the UI ------------------------------------
+    def apply(self, cfg):
+        with self.lock:
+            self.cfg = cfg
+            running = bool(cfg.get("running"))
+            src = cfg.get("source") or {}
+            src_id = src.get("id")
+
+            # source
+            want_src = running and src_id
+            if self.source and (not want_src or self.source.dev_id != src_id):
+                self.source.stop()
+                self.source = None
+            if want_src and not self.source:
+                self.source = SourceThread(self, src_id, src.get("name"))
+                self.source.start()
+
+            people = {p["id"]: p for p in cfg.get("people", []) if p.get("id")}
+
+            # outputs (never play to the source device: that would loop forever)
+            for pid in list(self.outputs):
+                o = self.outputs[pid]
+                p = people.get(pid)
+                out = (p or {}).get("output") or {}
+                if not running or not p or out.get("id") != o.dev_id or out.get("id") == src_id:
+                    o.stop()
+                    del self.outputs[pid]
+            for pid, p in people.items():
+                out = p.get("output") or {}
+                if running and out.get("id") and out.get("id") != src_id and pid not in self.outputs:
+                    o = OutputThread(self, pid, out["id"], out.get("name"))
+                    self.outputs[pid] = o
+                    o.start()
+
+            # mics
+            for pid in list(self.mics):
+                m = self.mics[pid]
+                p = people.get(pid)
+                mic = (p or {}).get("mic") or {}
+                if not running or not p or not p.get("mic_on") or mic.get("id") != m.dev_id:
+                    m.stop()
+                    del self.mics[pid]
+            for pid, p in people.items():
+                mic = p.get("mic") or {}
+                if running and p.get("mic_on") and mic.get("id") and pid not in self.mics:
+                    m = MicThread(self, pid, mic["id"], mic.get("name"))
+                    self.mics[pid] = m
+                    m.start()
+
+    def status(self):
+        st = {"source": None, "people": {}}
+        if self.source:
+            st["source"] = {"status": self.source.status, "level": round(self.source.level, 3)}
+        for p in self.cfg.get("people", []):
+            pid = p.get("id")
+            o = self.outputs.get(pid)
+            m = self.mics.get(pid)
+            st["people"][pid] = {
+                "output": o.status if o else None,
+                "level": round(o.level, 3) if o else 0,
+                "buffer_ms": round(o.base_ms) if o else None,
+                "mic": m.status if m else None,
+                "mic_db": round(m.level_db, 1) if m else None,
+                "talking": bool(m and m.talking),
+            }
+        return st
+
+    def shutdown(self):
+        self.apply({"running": False, "people": [], "settings": {}})
