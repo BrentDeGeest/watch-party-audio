@@ -25,9 +25,8 @@ Click **Check for updates** at the bottom of the panel, then **Install update**.
 
 ## How to set it up
 
-1. **Sound from**: pick the device Windows plays the movie on.
-   - Simple: leave it on the TV. The TV plays as normal, and the panel copies the sound to everyone's headphones.
-   - Best: in Windows sound settings, set the output to a silent virtual device (for example *VoiceMeeter Input*), pick that in **Sound from**, and add the TV as a person too. Now the TV also gets its own volume, delay and voice boost.
+1. **Automatic routing** (on by default): while the app runs, Windows plays into a silent virtual device and the app sends the sound to the **Room speakers** (your TV) and everyone's headphones. It doesn't matter what Windows was set to; closing the app puts it back. Needs a free virtual audio device such as [VB-CABLE](https://vb-audio.com/Cable/) or VoiceMeeter.
+   - Without one, turn Automatic routing off and pick under **Sound from** the device Windows plays on.
 2. **Add person** for everyone, and pick where they hear it.
 3. If someone hears the sound **before** someone else, give the earlier one some **Delay** until it lines up. Bluetooth is usually 150–250 ms behind wired.
 
