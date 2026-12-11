@@ -59,7 +59,8 @@ def migrate(cfg):
         p.setdefault("media_vol", 100)   # how loud the device sound is, for this person
         p.setdefault("hear_vol", {})     # person id -> how loud that voice is, for this person
         p.setdefault("apps", {})         # app key -> {"on", "vol"}, for this person
-    cfg.setdefault("settings", {}).setdefault("keys_target", "room")  # volume keys: room speakers
+    cfg.setdefault("settings", {}).setdefault("ui_sounds", True)
+    cfg["settings"].setdefault("keys_target", "room")  # volume keys: room speakers
     cfg.setdefault("auto_route", True)
     cfg.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
     return cfg
@@ -351,6 +352,9 @@ class Handler(BaseHTTPRequestHandler):
                 if "mute" in body:
                     devvol.set_mute(src, body["mute"])
                 return self._send(200, devvol.get(src))
+            if self.path == "/api/fx":
+                APP.engine.play_fx(body.get("id"), body.get("kind"))
+                return self._send(200, {"ok": True})
             if self.path == "/api/test-mic":
                 return self._send(200, APP.engine.test_mic(body.get("id"), 5.0))
             if self.path == "/api/refresh-devices":

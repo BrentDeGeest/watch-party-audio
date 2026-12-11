@@ -276,6 +276,32 @@ class MicThread(Worker):
                 time.sleep(2)
 
 
+def _tone(parts, vol=0.12):
+    """Little UI sound: list of (start_hz, end_hz, seconds, gap_after)."""
+    out = []
+    for f1, f2, dur, gap in parts:
+        n = int(SR * (dur + 0.06))
+        t = np.arange(n) / SR
+        f = f1 * (f2 / f1) ** np.minimum(t / dur, 1.0)
+        phase = 2 * np.pi * np.cumsum(f) / SR
+        env = np.minimum(t / 0.008, 1.0) * np.exp(-np.maximum(t - dur * 0.4, 0) / (dur * 0.35))
+        out.append(np.sin(phase) * env * vol)
+        out.append(np.zeros(int(SR * gap)))
+    y = np.concatenate(out).astype(np.float32)
+    return np.stack([y, y], 1)
+
+
+FX = {
+    "on": _tone([(520, 780, 0.09, 0)]),
+    "off": _tone([(600, 380, 0.09, 0)]),
+    "soft_on": _tone([(700, 900, 0.05, 0)], 0.06),
+    "soft_off": _tone([(700, 520, 0.05, 0)], 0.06),
+    "pick": _tone([(300, 420, 0.05, 0)], 0.07),
+    "drop": _tone([(420, 300, 0.06, 0)], 0.07),
+    "chime": _tone([(660, 660, 0.12, 0.0), (990, 990, 0.18, 0)], 0.08),
+}
+
+
 class AppCaptureThread(Worker):
     """Records one program's sound on its own (all its processes) into a ring."""
 
@@ -363,6 +389,8 @@ class OutputThread(Worker):
         self.comp_db = 0.0
         self.duck = 1.0
         self.app_mode = False
+        self.fx = Ring(2.0)
+        self.was_ok = False
 
     def app_mix(self, blocks):
         p = self.person()
@@ -398,6 +426,9 @@ class OutputThread(Worker):
                     continue
                 with spk.player(samplerate=SR, channels=2, blocksize=BLOCK) as player:
                     self.status = "ok"
+                    if not self.was_ok:  # headset (re)connected: little chime in it
+                        self.was_ok = True
+                        self.engine.play_fx(self.pid, "chime")
                     self.media.clear()
                     self.fill = None
                     self.opened_at = time.time()
@@ -405,6 +436,7 @@ class OutputThread(Worker):
                         player.play(self._next_block())
             except Exception as e:
                 self.status = f"error: {e}"
+                self.was_ok = False
                 time.sleep(2)
 
     def _take_media(self, delay_ms):
@@ -493,6 +525,9 @@ class OutputThread(Worker):
         out = (media * (dev * self.duck) + voices * (float(st.get("voice_volume", 100)) / 100) ** 2 * 1.5) * vol
         if p.get("mute"):
             out[:] = 0
+        if self.fx.available():  # UI sounds: always heard, even when muted
+            fx, _ = self.fx.read(BLOCK)
+            out = out + fx
         peak = float(np.abs(out).max())
         if peak > 0.95:
             out = np.tanh(out)
@@ -604,6 +639,14 @@ class Engine:
                     m.start()
 
             self._update_apps(running, people)
+
+    def play_fx(self, pid, kind):
+        """A little UI sound in one person's own headphones (never the TV)."""
+        if not self.settings().get("ui_sounds", True) or kind not in FX or pid == "room":
+            return
+        o = self.outputs.get(pid)
+        if o and not o.fx.available():
+            o.fx.write(FX[kind])
 
     # --- sound per app -------------------------------------------------------
     def set_apps(self, apps):

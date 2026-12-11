@@ -36,6 +36,17 @@ FRIENDLY = {"msedge": "Edge", "chrome": "Chrome", "firefox": "Firefox", "opera":
             "teams": "Teams", "ms-teams": "Teams", "zoom": "Zoom", "whatsapp": "WhatsApp"}
 
 
+HIDDEN = {"audiodg", "system", "svchost"}  # Windows' own audio processes, not apps
+
+
+def _is_watch_party(proc):
+    """Any copy of this app (the panel's own sounds aren't something to listen to)."""
+    try:
+        return proc.name().lower().startswith("python") and any(a.endswith("main.py") for a in proc.cmdline())
+    except Exception:
+        return False
+
+
 def app_key(exe):
     """'Stremio-Shell-NG.exe' -> 'stremio-shell-ng'. One key per program."""
     return exe.lower().removesuffix(".exe")
@@ -65,10 +76,13 @@ def list_apps(dev_id):
             if not pid or state == 2 or pid == os.getpid():
                 continue
             try:
-                exe = psutil.Process(pid).name()
+                proc = psutil.Process(pid)
+                exe = proc.name()
             except Exception:
                 continue
             key = app_key(exe)
+            if key in HIDDEN or _is_watch_party(proc):
+                continue
             a = apps.setdefault(key, {"name": app_name(key, c.GetDisplayName() or ""), "pids": [], "active": False})
             a["pids"].append(pid)
             a["active"] = a["active"] or state == 1
