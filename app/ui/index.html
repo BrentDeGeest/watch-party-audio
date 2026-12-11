@@ -70,7 +70,12 @@ footer .grow{flex:1}
 </footer>
 
 <script>
-let cfg = null, devices = {speakers: [], mics: []}, status = {people: {}}, sig = "";
+let cfg = null, devices = {speakers: [], mics: []}, status = {people: {}}, sig = "", devicesChanged = false;
+// New or removed devices redraw the cards, but not while a dropdown is open
+// or a name is being typed (that would close it / lose the cursor).
+let focusAt = 0;
+document.addEventListener("focusin", () => { focusAt = Date.now(); });
+const busy = () => document.activeElement.matches("select, input.name") && Date.now() - focusAt < 8000;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
@@ -246,7 +251,8 @@ async function poll() {
     $("ver").textContent = "Version " + st.version;
     const newSig = JSON.stringify(st.devices);
     if (!cfg) { cfg = st.config; devices = st.devices; sig = newSig; render(); }
-    else if (newSig !== sig && !document.activeElement.matches("select,input")) { devices = st.devices; sig = newSig; render(); }
+    else if (newSig !== sig) { devices = st.devices; sig = newSig; devicesChanged = true; }
+    if (devicesChanged && !busy()) { devicesChanged = false; render(); }
     showUpdate(st.update, st.update_error);
     updateLive();
   } catch (e) {}
