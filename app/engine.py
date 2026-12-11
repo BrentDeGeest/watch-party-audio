@@ -258,7 +258,7 @@ class OutputThread(Worker):
         self.voices_lock = threading.Lock()
         self.primed = {}
         self.level = 0.0
-        self.base_ms = 40.0      # safety buffer; grows by itself if the device stutters
+        self.base_ms = 15.0      # safety buffer: as small as possible, grows by itself if the device stutters
         self.underruns = []
         self.fill = None
         self.opened_at = time.time()
@@ -290,7 +290,7 @@ class OutputThread(Worker):
                     self.status = "device not connected"
                     time.sleep(2)
                     continue
-                with spk.player(samplerate=SR, channels=2, blocksize=BLOCK * 2) as player:
+                with spk.player(samplerate=SR, channels=2, blocksize=BLOCK) as player:
                     self.status = "ok"
                     self.media.clear()
                     self.fill = None
@@ -323,7 +323,7 @@ class OutputThread(Worker):
             now = time.time()
             self.underruns = [t for t in self.underruns if now - t < 10] + [now]
             if len(self.underruns) >= 3 and self.base_ms < 160:
-                self.base_ms += 15
+                self.base_ms += 10
                 self.underruns = []
         if need == BLOCK:
             return raw
@@ -341,7 +341,7 @@ class OutputThread(Worker):
                 ring.drop(avail - int(0.04 * SR))
                 avail = ring.available()
             if not self.primed.get(mic_pid):
-                if avail >= 3 * BLOCK:
+                if avail >= 2 * BLOCK:
                     self.primed[mic_pid] = True
                 else:
                     continue

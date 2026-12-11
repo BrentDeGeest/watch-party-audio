@@ -35,7 +35,8 @@ Click **Check for updates** at the bottom of the panel, then **Install update**.
 
 - **Bluetooth mics**: a Bluetooth headset can't play good sound and use its mic at the same time. Using its mic switches it to phone-call quality. Use a wired or USB mic for talking. The panel warns you.
 - **Several Bluetooth headphones** share one Bluetooth chip. Two usually works; three or more can stutter. Connect the soundbar by cable (HDMI ARC or optical) to keep Bluetooth free, or use USB Bluetooth transmitters (each one shows up as its own device).
-- The panel adds about 50 ms on top of each device's own delay, and grows that buffer by itself if a device stutters.
+- The panel adds about 40 ms on top of each device's own delay, and grows its buffer by itself if a device stutters.
+- **Least delay:** wired, USB or 2.4 GHz wireless headsets (with a USB dongle) add almost nothing. Bluetooth adds 150–250 ms inside the earbuds themselves, which no software can remove.
 
 ## Uninstall
 
