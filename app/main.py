@@ -21,6 +21,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import engine as eng  # noqa: E402
+import devvol  # noqa: E402  (after engine: import order matters for Windows COM)
 import updater  # noqa: E402
 from version import APP_NAME, VERSION  # noqa: E402
 
@@ -109,8 +110,10 @@ class App:
         self.engine.apply(cfg)
 
     def state(self):
+        src = (self.config.get("source") or {}).get("id")
         return {"app": APP_NAME, "version": VERSION, "config": self.config, "devices": self.devices,
-                "status": self.engine.status(), "update": self.update_info, "update_error": self.update_error}
+                "status": self.engine.status(), "source_volume": devvol.get(src) if src else None,
+                "update": self.update_info, "update_error": self.update_error}
 
     def check_update(self):
         try:
@@ -173,6 +176,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True})
             if self.path == "/api/new-person":
                 return self._send(200, new_person(len(APP.config.get("people", [])) + 1))
+            if self.path == "/api/source-volume":
+                src = (APP.config.get("source") or {}).get("id")
+                if not src:
+                    return self._send(400, {"error": "No sound source picked"})
+                if "volume" in body:
+                    devvol.set_volume(src, body["volume"])
+                if "mute" in body:
+                    devvol.set_mute(src, body["mute"])
+                return self._send(200, devvol.get(src))
+            if self.path == "/api/test-mic":
+                return self._send(200, APP.engine.test_mic(body.get("id"), 5.0))
             if self.path == "/api/refresh-devices":
                 APP.refresh_devices()
                 return self._send(200, APP.devices)
@@ -241,6 +255,7 @@ def background():
         if now - last_dev > 4:
             APP.refresh_devices()
             last_dev = now
+        APP.engine.expire_tests()
         # window closed (and not just reloaded): stop
         if APP.closing_at and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:
             shutdown()

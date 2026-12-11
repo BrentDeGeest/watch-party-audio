@@ -24,6 +24,9 @@ main{padding:18px 22px 10px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:14px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px}
 .card.talking{border-color:var(--accent)}
+#srcCard{grid-column:1/-1;flex-direction:row;align-items:center;flex-wrap:wrap;gap:10px 18px}
+#srcCard .slider{flex:1;min-width:260px}
+#srcCard #srcErr:empty{display:none}
 .top{display:flex;align-items:center;gap:8px}
 .name{flex:1;background:none;border:1px solid transparent;border-radius:6px;padding:3px 6px;font-size:15px;font-weight:600;min-width:0}
 .name:hover,.name:focus{border-color:var(--line);outline:none}
@@ -105,7 +108,7 @@ function hears(p, id) { return p.hear_voices === "all" || (p.hear_voices || []).
 
 function listenChips(p) {
   const others = cfg.people.filter(o => o.id !== p.id);
-  let html = `<button class="btn ${p.hear_media !== false ? "on" : ""}" data-k="hear_media" title="The movie or show">Movie</button>`;
+  let html = `<button class="btn ${p.hear_media !== false ? "on" : ""}" data-k="hear_media" title="The sound from the device: movie, show, game">Device</button>`;
   if (others.length) {
     html += `<button class="btn ${p.hear_voices === "all" ? "on" : ""}" data-k="hear_all" title="Hear everyone who talks, including people added later">Everyone</button>`;
     for (const o of others) {
@@ -133,16 +136,40 @@ function card(p) {
     <div class="sep"></div>
     <div class="row"><label>Mic</label><select data-k="mic">${deviceOptions(devices.mics, p.mic, {none: "No mic", mic: true})}</select>
       <button class="btn ${!p.mic ? "" : p.mic_on ? "on" : "danger on"}" data-k="mic_on" title="Others hear this mic when it's on">${p.mic_on ? "Mic on" : "Mic muted"}</button></div>
-    <div class="row"><span class="lbl">Mic level</span><div class="meter"><i data-k="mic_level"></i></div></div>
+    <div class="row"><span class="lbl">Mic level</span><div class="meter"><i data-k="mic_level"></i></div>
+      <button class="btn" data-k="test" title="Hear your own mic for 5 seconds">Test mic</button></div>
     <div><div class="lbl" style="margin-bottom:6px">Listen to</div><div class="chips">${listenChips(p)}</div></div>
-    ${micHF ? `<div class="note warn">This is a Bluetooth headset mic. Using it switches those headphones to phone-call quality for the movie too. A wired or USB mic avoids that.</div>` : ""}
+    ${micHF ? `<div class="note warn">This is a Bluetooth headset mic. Using it switches those headphones to phone-call quality for the movie too, so its level only shows while it's on or being tested. A wired or USB mic avoids that.</div>` : ""}
     <div class="status" data-k="status"></div>
+  </div>`;
+}
+
+function sourceCard() {
+  if (!cfg.source) return "";
+  return `<div class="card" id="srcCard">
+    <div><div class="top"><span class="dot ok"></span><span class="name" style="border:none;padding-left:0">Original device</span></div>
+    <div class="status">${esc(cfg.source.name)} · the room sound</div></div>
+    <div class="slider"><span class="lbl">Volume</span><input type="range" id="srcVol" min="0" max="100" step="1"><span id="srcVolOut"></span></div>
+    <div class="chips"><button class="btn danger" id="srcMute">Mute</button><span class="status">Headphones keep playing either way.</span></div>
+    <div class="status" id="srcErr"></div>
   </div>`;
 }
 
 function render() {
   const el = $("people");
-  el.innerHTML = cfg.people.map(card).join("") + `<button class="add" id="addPerson">+ Add person</button>`;
+  el.innerHTML = sourceCard() + cfg.people.map(card).join("") + `<button class="add" id="addPerson">+ Add person</button>`;
+  if (cfg.source) {
+    $("srcVol").oninput = e => {
+      srcTouched = Date.now(); $("srcVolOut").textContent = e.target.value + "%";
+      fetch("/api/source-volume", {method: "POST", body: JSON.stringify({volume: +e.target.value})});
+    };
+    $("srcMute").onclick = async () => {
+      srcTouched = Date.now();
+      const r = await (await fetch("/api/source-volume", {method: "POST", body: JSON.stringify({mute: !srcVol.mute})})).json();
+      if (!r.error) { srcVol = r; showSourceVolume(true); }
+    };
+    showSourceVolume(true);
+  }
   $("addPerson").onclick = async () => {
     const p = await (await fetch("/api/new-person", {method: "POST"})).json();
     cfg.people.push(p); save(); render(); updateLive();
@@ -167,6 +194,19 @@ function sourceNote() {
     return;
   }
   n.className = "hidden";
+}
+
+let srcVol = {}, srcTouched = 0;
+function showSourceVolume(force) {
+  if (!$("srcCard")) return;
+  if (srcVol.error) { $("srcErr").textContent = "Can't control this device's volume: " + srcVol.error; return; }
+  $("srcErr").textContent = "";
+  if (force || Date.now() - srcTouched > 1500) {  // don't fight the slider while you drag it
+    $("srcVol").value = srcVol.volume ?? 0;
+    $("srcVolOut").textContent = (srcVol.volume ?? 0) + "%";
+  }
+  $("srcMute").textContent = srcVol.mute ? "Muted" : "Mute";
+  $("srcMute").classList.toggle("on", !!srcVol.mute);
 }
 
 function person(id) { return cfg.people.find(p => p.id === id); }
@@ -200,6 +240,11 @@ document.addEventListener("click", e => {
   const p = person(c.dataset.id);
   if (k === "remove") { cfg.people = cfg.people.filter(x => x !== p); save(); render(); return; }
   if (["boost", "mute"].includes(k)) { p[k] = !p[k]; b.classList.toggle("on", p[k]); save(); return; }
+  if (k === "test") {
+    fetch("/api/test-mic", {method: "POST", body: JSON.stringify({id: p.id})}).then(r => r.json())
+      .then(r => { if (!r.ok) alert(r.error); });
+    return;
+  }
   if (k === "mic_on") {
     if (!p.mic) { alert("Pick a mic for this person first."); return; }
     p.mic_on = !p.mic_on;
@@ -226,13 +271,15 @@ $("soundSettings").onclick = () => fetch("/api/sound-settings", {method: "POST"}
 function updateLive() {
   const ss = status.source;
   $("srcDot").className = "dot " + (!cfg.running ? "" : ss && ss.status === "ok" ? "ok" : ss ? "bad" : "warn");
-  for (const c of document.querySelectorAll(".card")) {
+  for (const c of document.querySelectorAll(".card[data-id]")) {
     const p = person(c.dataset.id), s = status.people[c.dataset.id] || {};
     const q = k => c.querySelector(`[data-k="${k}"]`);
     q("level").style.width = Math.round(Math.min(1, s.level || 0) * 100) + "%";
     const micPct = s.mic_db == null ? 0 : Math.max(0, Math.min(1, (s.mic_db + 70) / 60));
     q("mic_level").style.width = Math.round(micPct * 100) + "%";
     c.classList.toggle("talking", !!s.talking);
+    q("test").textContent = s.testing ? "Testing… talk now" : "Test mic";
+    q("test").classList.toggle("on", !!s.testing);
     let txt = "", cls = "";
     if (!cfg.running) txt = "Stopped";
     else if (!p.output) { txt = "Pick a device to hear on"; cls = "warn"; }
@@ -253,6 +300,8 @@ async function poll() {
     if (!cfg) { cfg = st.config; devices = st.devices; sig = newSig; render(); }
     else if (newSig !== sig) { devices = st.devices; sig = newSig; devicesChanged = true; }
     if (devicesChanged && !busy()) { devicesChanged = false; render(); }
+    srcVol = st.source_volume || {};
+    showSourceVolume(false);
     showUpdate(st.update, st.update_error);
     updateLive();
   } catch (e) {}

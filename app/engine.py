@@ -232,9 +232,14 @@ class MicThread(Worker):
                         if gain < 0.001 and target == 0:
                             continue
                         st = np.repeat((mono * ramp)[:, None], 2, 1)
-                        for out in self.engine.output_list():
-                            if out.pid != self.pid and out.hears_voice(self.pid):
-                                out.voice_ring(self.pid).write(st)
+                        if self.engine.person(self.pid).get("mic_on"):
+                            for out in self.engine.output_list():
+                                if out.pid != self.pid and out.hears_voice(self.pid):
+                                    out.voice_ring(self.pid).write(st)
+                        if self.engine.testing(self.pid):  # Test mic: hear yourself
+                            own = self.engine.outputs.get(self.pid)
+                            if own:
+                                own.voice_ring(self.pid).write(st)
             except Exception as e:
                 self.status = f"error: {e}"
                 self.talking = False
@@ -394,6 +399,7 @@ class Engine:
         self.source = None
         self.outputs = {}
         self.mics = {}
+        self.tests = {}  # person id -> time their Test mic ends
 
     # --- read access for the worker threads -------------------------------
     def person(self, pid):
@@ -447,15 +453,48 @@ class Engine:
                 m = self.mics[pid]
                 p = people.get(pid)
                 mic = (p or {}).get("mic") or {}
-                if not running or not p or not p.get("mic_on") or mic.get("id") != m.dev_id:
+                if not running or not p or not self._wants_mic(p) or mic.get("id") != m.dev_id:
                     m.stop()
                     del self.mics[pid]
             for pid, p in people.items():
                 mic = p.get("mic") or {}
-                if running and p.get("mic_on") and mic.get("id") and pid not in self.mics:
+                if running and self._wants_mic(p) and pid not in self.mics:
                     m = MicThread(self, pid, mic["id"], mic.get("name"))
                     self.mics[pid] = m
                     m.start()
+
+    def _wants_mic(self, p):
+        """Open the mic when it's on or being tested, and while muted too so its
+        level shows. Not Bluetooth Hands-Free mics while muted: opening those
+        drops the headphones to phone-call quality."""
+        mic = p.get("mic") or {}
+        if not mic.get("id"):
+            return False
+        return bool(p.get("mic_on")) or self.testing(p["id"]) or not is_handsfree(mic.get("name") or "")
+
+    def testing(self, pid):
+        return time.time() < self.tests.get(pid, 0)
+
+    def test_mic(self, pid, seconds):
+        p = self.person(pid)
+        if not p:
+            return {"ok": False, "error": "Unknown person"}
+        if not (p.get("mic") or {}).get("id"):
+            return {"ok": False, "error": "Pick a mic first"}
+        if not (p.get("output") or {}).get("id"):
+            return {"ok": False, "error": "Pick where you hear first"}
+        if not self.cfg.get("running"):
+            return {"ok": False, "error": "Press Stopped to start the app first"}
+        self.tests[pid] = time.time() + seconds
+        self.apply(self.cfg)
+        return {"ok": True, "seconds": seconds}
+
+    def expire_tests(self):
+        done = [pid for pid, t in self.tests.items() if time.time() >= t]
+        for pid in done:
+            del self.tests[pid]
+        if done:
+            self.apply(self.cfg)
 
     def status(self):
         st = {"source": None, "people": {}}
@@ -472,6 +511,7 @@ class Engine:
                 "mic": m.status if m else None,
                 "mic_db": round(m.level_db, 1) if m else None,
                 "talking": bool(m and m.talking),
+                "testing": self.testing(pid),
             }
         return st
 
