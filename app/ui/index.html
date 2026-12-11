@@ -55,7 +55,8 @@ footer .grow{flex:1}
 <body>
 <header>
   <h1><span class="dot" id="srcDot"></span>Watch Party Audio</h1>
-  <div class="row"><span class="lbl">Sound from</span><select id="source" title="The device your movie plays on in Windows"></select></div>
+  <button class="btn" id="autoRoute" title="The app sends Windows' sound to the room speakers and everyone, whatever Windows is set to">Automatic routing</button>
+  <div class="row" id="srcRow"><span class="lbl">Sound from</span><select id="source" title="The device your movie plays on in Windows"></select></div>
   <button class="btn ghost" id="soundSettings" title="Open Windows sound settings">Windows sound settings</button>
   <button class="btn" id="running"></button>
 </header>
@@ -82,10 +83,14 @@ const busy = () => document.activeElement.matches("select, input.name") && Date.
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+let auto = {active: false}, effSrc = null;
 let saveTimer = null;
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => fetch("/api/config", {method: "POST", body: JSON.stringify(cfg)}), 120);
+  saveTimer = setTimeout(async () => {
+    const r = await (await fetch("/api/config", {method: "POST", body: JSON.stringify(cfg)})).json();
+    if (r.config) { cfg = r.config; render(); updateLive(); }  // the app filled something in (room speakers)
+  }, 120);
 }
 
 function deviceOptions(list, selected, opts) {
@@ -119,8 +124,21 @@ function listenChips(p) {
   return html;
 }
 
+function roomCard() {
+  const r = cfg.room || {};
+  return `<div class="card" id="srcCard" data-id="room">
+    <div><div class="top"><span class="dot" data-k="dot"></span><span class="name" style="border:none;padding-left:0">Room speakers</span></div>
+    <div class="status" data-k="status"></div></div>
+    <select data-k="output" style="max-width:260px">${deviceOptions(devices.speakers, r.output, {none: "No room speakers", source: effSrc && effSrc.id})}</select>
+    <div class="slider"><span class="lbl">Volume</span><input type="range" data-k="volume" min="0" max="150" step="1" value="${r.volume ?? 100}"><span data-out="volume">${r.volume ?? 100}%</span></div>
+    <div class="slider"><span class="lbl">Delay</span><input type="range" data-k="delay" min="0" max="600" step="10" value="${r.delay ?? 0}"><span data-out="delay">${r.delay ?? 0} ms</span></div>
+    <button class="btn danger ${r.mute ? "on" : ""}" data-k="mute">${r.mute ? "Muted" : "Mute"}</button>
+    <div class="meter" style="min-width:80px" title="Output level"><i data-k="level"></i></div>
+  </div>`;
+}
+
 function card(p) {
-  const srcId = cfg.source && cfg.source.id;
+  const srcId = effSrc && effSrc.id;
   const micHF = p.mic && devices.mics.some(m => m.id === p.mic.id && m.handsfree);
   return `<div class="card" data-id="${p.id}">
     <div class="top"><span class="dot" data-k="dot"></span>
@@ -139,7 +157,8 @@ function card(p) {
     <div class="row"><span class="lbl">Mic level</span><div class="meter"><i data-k="mic_level"></i></div>
       <button class="btn" data-k="test" title="Hear your own mic for 5 seconds">Test mic</button></div>
     <div><div class="lbl" style="margin-bottom:6px">Listen to</div><div class="chips">${listenChips(p)}</div></div>
-    ${micHF ? `<div class="note warn">This is a Bluetooth headset mic. Using it switches those headphones to phone-call quality for the movie too, so its level only shows while it's on or being tested. A wired or USB mic avoids that.</div>` : ""}
+    ${micHF && p.mic_on ? `<div class="note warn">Bluetooth mic on: these headphones are in phone-call mode, so your sound now plays through the call channel (lower quality) instead of going silent. Mute the mic to get full quality back, or pick the laptop mic instead.</div>`
+      : micHF ? `<div class="note warn">This is a Bluetooth headset mic. Turning it on switches those headphones to phone-call quality, so its level only shows while it's on or being tested. The laptop mic or a wired/USB mic avoids that.</div>` : ""}
     <div class="status" data-k="status"></div>
   </div>`;
 }
@@ -157,8 +176,10 @@ function sourceCard() {
 
 function render() {
   const el = $("people");
-  el.innerHTML = sourceCard() + cfg.people.map(card).join("") + `<button class="add" id="addPerson">+ Add person</button>`;
-  if (cfg.source) {
+  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + cfg.people.map(card).join("") + `<button class="add" id="addPerson">+ Add person</button>`;
+  $("autoRoute").className = "btn " + (cfg.auto_route ? "on" : "");
+  $("srcRow").classList.toggle("hidden", !!auto.active);
+  if (!auto.active && cfg.source) {
     $("srcVol").oninput = e => {
       srcTouched = Date.now(); $("srcVolOut").textContent = e.target.value + "%";
       fetch("/api/source-volume", {method: "POST", body: JSON.stringify({volume: +e.target.value})});
@@ -186,6 +207,17 @@ function render() {
 
 function sourceNote() {
   const n = $("srcNote");
+  if (cfg.auto_route && auto.error) { n.className = "note warn"; n.textContent = auto.error; return; }
+  if (cfg.auto_route && !auto.active) {
+    n.className = "note warn";
+    n.textContent = "Automatic routing needs a silent virtual audio device (like VoiceMeeter or VB-CABLE, both free), and none was found. Until then, pick under Sound from where Windows plays.";
+    return;
+  }
+  if (auto.active) {
+    n.className = "note info";
+    n.textContent = `Windows plays into "${auto.virtual.name}" and this app sends it to the room speakers and everyone. Closing the app puts Windows' output back.`;
+    return;
+  }
   const src = devices.speakers.find(s => cfg.source && s.id === cfg.source.id);
   if (!cfg.source) { n.className = "note warn"; n.textContent = "Pick the device Windows plays sound on."; return; }
   if (src && !src.virtual) {
@@ -198,7 +230,7 @@ function sourceNote() {
 
 let srcVol = {}, srcTouched = 0;
 function showSourceVolume(force) {
-  if (!$("srcCard")) return;
+  if (!$("srcVol")) return;  // room speakers strip (automatic routing) has no Windows volume
   if (srcVol.error) { $("srcErr").textContent = "Can't control this device's volume: " + srcVol.error; return; }
   $("srcErr").textContent = "";
   if (force || Date.now() - srcTouched > 1500) {  // don't fight the slider while you drag it
@@ -209,7 +241,10 @@ function showSourceVolume(force) {
   $("srcMute").classList.toggle("on", !!srcVol.mute);
 }
 
-function person(id) { return cfg.people.find(p => p.id === id); }
+function person(id) {
+  if (id === "room") return cfg.room || (cfg.room = {output: null, volume: 100, delay: 0, mute: false});
+  return cfg.people.find(p => p.id === id);
+}
 function findDev(list, id) { const d = list.find(x => x.id === id); return d ? {id: d.id, name: d.name} : null; }
 
 document.addEventListener("input", e => {
@@ -239,7 +274,11 @@ document.addEventListener("click", e => {
   if (!c || !k) return;
   const p = person(c.dataset.id);
   if (k === "remove") { cfg.people = cfg.people.filter(x => x !== p); save(); render(); return; }
-  if (["boost", "mute"].includes(k)) { p[k] = !p[k]; b.classList.toggle("on", p[k]); save(); return; }
+  if (["boost", "mute"].includes(k)) {
+    p[k] = !p[k]; b.classList.toggle("on", p[k]);
+    if (c.dataset.id === "room" && k === "mute") b.textContent = p.mute ? "Muted" : "Mute";
+    save(); return;
+  }
   if (k === "test") {
     fetch("/api/test-mic", {method: "POST", body: JSON.stringify({id: p.id})}).then(r => r.json())
       .then(r => { if (!r.ok) alert(r.error); });
@@ -262,6 +301,7 @@ document.addEventListener("click", e => {
 });
 
 $("source").onchange = e => { cfg.source = findDev(devices.speakers, e.target.value); save(); render(); };
+$("autoRoute").onclick = () => { cfg.auto_route = !cfg.auto_route; save(); render(); };
 $("running").onclick = () => { cfg.running = !cfg.running; save(); render(); };
 $("duck").onclick = () => { cfg.settings.duck = !cfg.settings.duck; save(); render(); };
 $("voiceVol").oninput = e => { cfg.settings.voice_volume = +e.target.value; $("voiceVolOut").textContent = e.target.value + "%"; save(); };
@@ -273,7 +313,8 @@ function updateLive() {
   $("srcDot").className = "dot " + (!cfg.running ? "" : ss && ss.status === "ok" ? "ok" : ss ? "bad" : "warn");
   for (const c of document.querySelectorAll(".card[data-id]")) {
     const p = person(c.dataset.id), s = status.people[c.dataset.id] || {};
-    const q = k => c.querySelector(`[data-k="${k}"]`);
+    const q = k => c.querySelector(`[data-k="${k}"]`) || document.createElement("i");  // room strip has fewer parts
+    const isRoom = c.dataset.id === "room";
     q("level").style.width = Math.round(Math.min(1, s.level || 0) * 100) + "%";
     const micPct = s.mic_db == null ? 0 : Math.max(0, Math.min(1, (s.mic_db + 70) / 60));
     q("mic_level").style.width = Math.round(micPct * 100) + "%";
@@ -282,8 +323,11 @@ function updateLive() {
     q("test").classList.toggle("on", !!s.testing);
     let txt = "", cls = "";
     if (!cfg.running) txt = "Stopped";
-    else if (!p.output) { txt = "Pick a device to hear on"; cls = "warn"; }
-    else if (s.output === "ok") { txt = `Playing · ${s.buffer_ms} ms buffer`; cls = "ok"; }
+    else if (!p.output) { txt = isRoom ? "Pick where the room sound plays" : "Pick a device to hear on"; cls = "warn"; }
+    else if (s.output === "ok") {
+      txt = `Playing · ${s.buffer_ms} ms buffer`; cls = "ok";
+      if (s.callmode) { txt = "Playing through the Bluetooth call channel (mic on)"; cls = "warn"; }
+    }
     else if (s.output) { txt = s.output; cls = "bad"; }
     if (cfg.running && p.mic_on && s.mic && s.mic !== "ok") txt += ` · mic: ${s.mic}`;
     q("status").textContent = txt;
@@ -296,6 +340,9 @@ async function poll() {
     const st = await (await fetch("/api/state")).json();
     status = st.status;
     $("ver").textContent = "Version " + st.version;
+    const wasActive = auto.active;
+    auto = st.auto || {active: false}; effSrc = st.effective_source;
+    if (cfg && wasActive !== auto.active) devicesChanged = true;  // redraw: room strip vs original device
     const newSig = JSON.stringify(st.devices);
     if (!cfg) { cfg = st.config; devices = st.devices; sig = newSig; render(); }
     else if (newSig !== sig) { devices = st.devices; sig = newSig; devicesChanged = true; }

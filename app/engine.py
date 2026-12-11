@@ -13,6 +13,7 @@ That keeps a 3-hour movie in sync without crackles.
 """
 
 import math
+import re
 import threading
 import time
 import warnings
@@ -38,6 +39,28 @@ def is_virtual(name):
 def is_handsfree(name):
     # Bluetooth headsets in "phone call mode" show up with this in their name.
     return "hands-free" in name.lower() or "handsfree" in name.lower()
+
+
+def bt_base(name):
+    """'Hoofdtelefoon (soundcore Sport X20 Hands-Free AG Audio)' -> 'soundcore sport x20'.
+    Lets us match a Bluetooth headset's stereo output, call output and mic."""
+    m = re.search(r"\(([^()]*)\)\s*$", name or "")
+    inner = (m.group(1) if m else name or "").strip()
+    inner = re.sub(r"^\d+-\s*", "", inner)
+    inner = re.sub(r"\s+(stereo|hands-?free( ag audio)?)$", "", inner, flags=re.I)
+    return inner.strip().lower()
+
+
+VIRTUAL_PREFERENCE = ("voicemeeter input", "cable input", "steam streaming speakers")
+
+
+def pick_virtual(speakers):
+    """The silent virtual device Windows plays into while the app routes the sound."""
+    for pref in VIRTUAL_PREFERENCE:
+        for s in speakers:
+            if pref in s["name"].lower():
+                return s
+    return None
 
 
 def list_devices():
@@ -400,13 +423,42 @@ class Engine:
         self.outputs = {}
         self.mics = {}
         self.tests = {}  # person id -> time their Test mic ends
+        self.devices = []  # speaker list from list_devices(), kept fresh by main.py
 
     # --- read access for the worker threads -------------------------------
     def person(self, pid):
+        if pid == "room":
+            return self._room()
         for p in self.cfg.get("people", []):
             if p.get("id") == pid:
                 return p
         return {}
+
+    def _room(self):
+        """Room speakers (TV) as an output, when the app routes the sound itself."""
+        r = self.cfg.get("room") or {}
+        return {"id": "room", "output": r.get("output"), "volume": r.get("volume", 100),
+                "delay": r.get("delay", 0), "mute": r.get("mute", False), "boost": r.get("boost", False),
+                "hear_media": True, "hear_voices": [], "mic": None}
+
+    def _all_people(self, cfg):
+        people = {p["id"]: p for p in cfg.get("people", []) if p.get("id")}
+        if cfg.get("auto_route") and (cfg.get("room") or {}).get("output"):
+            people["room"] = self._room()
+        return people
+
+    def _effective_output(self, p):
+        """Normally the person's own pick. With a Bluetooth Hands-Free mic open, that
+        headset's stereo output goes silent, so play through its call channel instead."""
+        out = p.get("output") or {}
+        mic = p.get("mic") or {}
+        if out.get("id") and is_handsfree(mic.get("name") or "") and (p.get("mic_on") or self.testing(p.get("id"))):
+            base = bt_base(out.get("name"))
+            if base and base == bt_base(mic.get("name")):
+                for s in self.devices:
+                    if s.get("handsfree") and bt_base(s["name"]) == base:
+                        return {"id": s["id"], "name": s["name"], "callmode": True}
+        return out
 
     def settings(self):
         return self.cfg.get("settings", {})
@@ -431,20 +483,21 @@ class Engine:
                 self.source = SourceThread(self, src_id, src.get("name"))
                 self.source.start()
 
-            people = {p["id"]: p for p in cfg.get("people", []) if p.get("id")}
+            people = self._all_people(cfg)
 
             # outputs (never play to the source device: that would loop forever)
             for pid in list(self.outputs):
                 o = self.outputs[pid]
                 p = people.get(pid)
-                out = (p or {}).get("output") or {}
+                out = self._effective_output(p) if p else {}
                 if not running or not p or out.get("id") != o.dev_id or out.get("id") == src_id:
                     o.stop()
                     del self.outputs[pid]
             for pid, p in people.items():
-                out = p.get("output") or {}
+                out = self._effective_output(p)
                 if running and out.get("id") and out.get("id") != src_id and pid not in self.outputs:
                     o = OutputThread(self, pid, out["id"], out.get("name"))
+                    o.callmode = bool(out.get("callmode"))
                     self.outputs[pid] = o
                     o.start()
 
@@ -500,11 +553,12 @@ class Engine:
         st = {"source": None, "people": {}}
         if self.source:
             st["source"] = {"status": self.source.status, "level": round(self.source.level, 3)}
-        for p in self.cfg.get("people", []):
+        for p in list(self.cfg.get("people", [])) + [{"id": "room"}]:
             pid = p.get("id")
             o = self.outputs.get(pid)
             m = self.mics.get(pid)
             st["people"][pid] = {
+                "callmode": bool(o and getattr(o, "callmode", False)),
                 "output": o.status if o else None,
                 "level": round(o.level, 3) if o else 0,
                 "buffer_ms": round(o.base_ms) if o else None,

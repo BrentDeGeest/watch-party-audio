@@ -55,6 +55,8 @@ def migrate(cfg):
         p.setdefault("mic_on", False)
         p.setdefault("hear_media", True)
         p.setdefault("hear_voices", "all")
+    cfg.setdefault("auto_route", True)
+    cfg.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
     return cfg
 
 
@@ -63,27 +65,126 @@ def default_config(devices):
     for s in devices["speakers"]:
         if s["id"] == devices.get("default_speaker"):
             src = {"id": s["id"], "name": s["name"]}
-    return {"running": True, "source": src, "people": [new_person(1)],
-            "settings": {"voice_volume": 100, "gate_db": -45, "duck": True}}
+    return migrate({"running": True, "source": src, "people": [new_person(1)],
+                    "settings": {"voice_volume": 100, "gate_db": -45, "duck": True}})
+
+
+ROUTE_PATH = os.path.join(DATA_DIR, "routing.json")
 
 
 class App:
     def __init__(self):
         self.engine = eng.Engine()
         self.devices = {"speakers": [], "mics": [], "default_speaker": None}
+        self.route_lock = threading.RLock()
+        self.route = self.load_route()
         self.refresh_devices()
         self.config = self.load_config()
         self.update_info = None
         self.update_error = None
+        self.route_error = None
         self.last_request = time.time()
         self.closing_at = None
-        self.engine.apply(self.config)
+        self.fill_room()
+        self.route_tick()
+        self.apply()
 
     def refresh_devices(self):
         try:
-            self.devices = eng.list_devices()
+            devices = eng.list_devices()
         except Exception as e:
             log("device list failed:", e)
+            return False
+        changed = [s["id"] for s in devices["speakers"]] != [s["id"] for s in self.devices["speakers"]]
+        self.devices = devices
+        self.engine.devices = devices["speakers"]
+        return changed
+
+    # --- automatic routing ---------------------------------------------------
+    # While the app runs, Windows plays into a silent virtual device and the app
+    # sends that sound everywhere (room speakers included). routing.json remembers
+    # what Windows played on before, so it comes back on close, even after a crash.
+
+    def load_route(self):
+        try:
+            with open(ROUTE_PATH, encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def save_route(self):
+        with open(ROUTE_PATH, "w", encoding="utf-8") as f:
+            json.dump(self.route, f)
+
+    def virtual(self):
+        return eng.pick_virtual(self.devices["speakers"])
+
+    def auto_active(self):
+        return bool(self.config.get("auto_route") and self.virtual())
+
+    def effective(self):
+        """The config the engine runs: in automatic mode the source is the virtual device."""
+        cfg = dict(self.config)
+        if self.auto_active():
+            v = self.virtual()
+            cfg["source"] = {"id": v["id"], "name": v["name"]}
+        return cfg
+
+    def apply(self):
+        self.engine.apply(self.effective())
+
+    def fill_room(self):
+        """First time in automatic mode: the room speakers become whatever Windows played on."""
+        room = self.config.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
+        if not self.auto_active() or (room.get("output") or {}).get("id"):
+            return False
+        v = self.virtual()
+        prev = self.route.get("restore") if self.route.get("routed") else None
+        if not prev:
+            cur = devvol.default_output_id()
+            prev = next(({"id": s["id"], "name": s["name"]} for s in self.devices["speakers"] if s["id"] == cur), None)
+        used = {(p.get("output") or {}).get("id") for p in self.config.get("people", [])}
+        if prev and prev["id"] != v["id"] and prev["id"] not in used:
+            room["output"] = prev
+            return True
+        return False
+
+    def route_tick(self):
+        with self.route_lock:
+            v = self.virtual()
+            want = self.config.get("running") and self.config.get("auto_route") and v
+            if not want:
+                self.restore_route()
+                return
+            cur = devvol.default_output_id()
+            if cur and cur != v["id"]:
+                name = next((s["name"] for s in self.devices["speakers"] if s["id"] == cur), cur)
+                if not self.route.get("routed"):
+                    # remember what Windows had before the app took over; later switches
+                    # (like Bluetooth headphones connecting) don't replace it
+                    self.route = {"routed": True, "restore": {"id": cur, "name": name}}
+                    self.save_route()
+                try:
+                    devvol.set_default_output(v["id"])
+                    self.route_error = None
+                    log(f"Windows output: {name} -> {v['name']} (app routes the sound)")
+                except Exception as e:
+                    self.route_error = f"Couldn't switch Windows' output: {e}"
+                    log(self.route_error)
+
+    def restore_route(self):
+        with self.route_lock:
+            if not self.route.get("routed"):
+                return
+            r = self.route.get("restore") or {}
+            try:
+                if r.get("id"):
+                    devvol.set_default_output(r["id"])
+                    log(f"Windows output restored to {r.get('name')}")
+            except Exception as e:
+                log("couldn't restore Windows output:", e)
+            self.route = {"routed": False}
+            self.save_route()
 
     def load_config(self):
         try:
@@ -105,14 +206,23 @@ class App:
         os.replace(tmp, CONFIG_PATH)
 
     def set_config(self, cfg):
-        self.config = cfg
+        """Returns True when the server filled something in that the panel should reload."""
+        self.config = migrate(cfg)
+        changed = self.fill_room()
         self.save_config()
-        self.engine.apply(cfg)
+        self.route_tick()
+        self.apply()
+        return changed
 
     def state(self):
+        auto = self.auto_active()
         src = (self.config.get("source") or {}).get("id")
+        v = self.virtual()
         return {"app": APP_NAME, "version": VERSION, "config": self.config, "devices": self.devices,
-                "status": self.engine.status(), "source_volume": devvol.get(src) if src else None,
+                "status": self.engine.status(),
+                "auto": {"active": auto, "virtual": v, "error": self.route_error},
+                "effective_source": self.effective().get("source"),
+                "source_volume": devvol.get(src) if (src and not auto) else None,
                 "update": self.update_info, "update_error": self.update_error}
 
     def check_update(self):
@@ -172,8 +282,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/config":
                 APP.closing_at = None
-                APP.set_config(body)
-                return self._send(200, {"ok": True})
+                changed = APP.set_config(body)
+                return self._send(200, {"ok": True, "config": APP.config if changed else None})
             if self.path == "/api/new-person":
                 return self._send(200, new_person(len(APP.config.get("people", [])) + 1))
             if self.path == "/api/source-volume":
@@ -220,6 +330,7 @@ SERVER = None
 def shutdown():
     log("shutting down")
     try:
+        APP.restore_route()
         APP.engine.shutdown()
     finally:
         os._exit(0)
@@ -253,8 +364,11 @@ def background():
         time.sleep(1)
         now = time.time()
         if now - last_dev > 4:
-            APP.refresh_devices()
+            if APP.refresh_devices():
+                APP.apply()
             last_dev = now
+        if int(now) % 2 == 0:
+            APP.route_tick()  # something switched Windows' output away: take it back
         APP.engine.expire_tests()
         # window closed (and not just reloaded): stop
         if APP.closing_at and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:

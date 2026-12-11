@@ -11,12 +11,27 @@ import soundcard  # noqa: F401  must load first: it sets up COM the way both lib
 sys.coinit_flags = 0  # tell comtypes (used by pycaw) to use the same COM mode as soundcard
 
 try:
+    from pycaw.constants import ERole
     from pycaw.pycaw import AudioUtilities
 except Exception as e:  # pycaw missing or broken: the feature just hides itself
     AudioUtilities = None
     IMPORT_ERROR = str(e)
 else:
     IMPORT_ERROR = None
+
+
+def default_output_id():
+    try:
+        return soundcard.default_speaker().id
+    except Exception:
+        return None
+
+
+def set_default_output(dev_id):
+    """Make Windows play on this device (for apps and the system)."""
+    if AudioUtilities is None:
+        raise RuntimeError(IMPORT_ERROR or "pycaw not available")
+    AudioUtilities.SetDefaultDevice(dev_id, roles=[ERole.eConsole, ERole.eMultimedia])
 
 _cache = {}
 
