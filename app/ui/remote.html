@@ -59,6 +59,10 @@ button:active{transform:scale(.95)}
 .themes{display:flex;gap:12px;justify-content:center;padding:4px}
 .themes button{width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:0}
 .themes .on{border-color:var(--text)}
+.power{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;padding:0;flex:none;background:var(--on-bg);border:1px solid var(--on);color:var(--on-fg);transition:background .2s,border-color .2s,color .2s,transform .12s var(--spring)}
+.power.red{background:var(--off-bg);border-color:var(--off);color:var(--off-fg)}
+.z #main,.z .av{filter:grayscale(1);opacity:.35}
+.row.away{filter:grayscale(1);opacity:.4;pointer-events:none}
 .hidden{display:none!important}
 .gone main{opacity:.35;pointer-events:none}
 main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
@@ -71,9 +75,10 @@ main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
   <symbol id="i-micoff" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -.13 .874m-2 2a3 3 0 0 1 -3.87 -2.872v-1"/><path d="M5 10a7 7 0 0 0 10.846 5.85m2 -2a6.967 6.967 0 0 0 1.152 -3.85"/><path d="M8 21h8"/><path d="M12 17v4"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M17.7 5a9 9 0 0 1 0 14"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/><path d="M16 10l4 4m0 -4l-4 4"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M7 6a7.75 7.75 0 1 0 10 0"/><path d="M12 4v8"/></symbol>
   <symbol id="i-talk" viewBox="0 0 24 24"><path d="M3 20l1.3 -3.9a9 8 0 1 1 3.4 2.9l-4.7 1"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></symbol>
 </svg>
-<header><div class="av" id="av"></div><div style="flex:1;min-width:0"><h1 id="name">Connecting…</h1><div class="sub" id="sub"></div></div></header>
+<header><div class="av" id="av"></div><div style="flex:1;min-width:0"><h1 id="name">Connecting…</h1><div class="sub" id="sub"></div></div><button class="power hidden" id="power" aria-label="Turn my card on or off"><svg class="i" aria-hidden="true"><use href="#i-power"/></svg></button></header>
 <div class="note hidden" id="note"></div>
 <main id="main" class="hidden"></main>
 <div class="themes" id="themes"></div>
@@ -141,9 +146,9 @@ function paint() {
   for (const b of document.querySelectorAll("[data-sw]")) {
     const k = b.dataset.sw, id = b.dataset.id || undefined, r = b.closest(".row");
     if (!fresh(k, id)) b.classList.toggle("on", isOn(k, id));
-    const on = b.classList.contains("on");
-    r.classList.toggle("off", !on);
-    r.querySelector("[data-o]").textContent = on ? r.querySelector("input").value + "%" : "off";
+    const on = b.classList.contains("on"), away = k === "hear_on" && st.people.find(p => p.id === id).off;
+    r.classList.toggle("off", !on); r.classList.toggle("away", away); r.inert = away;
+    r.querySelector("[data-o]").textContent = away ? "away" : on ? r.querySelector("input").value + "%" : "off";
     if (k === "hear_on") r.classList.toggle("talk", st.people.find(p => p.id === id).talking);
   }
   const val = k => document.querySelector(`input[data-r="${k}"]`).value;
@@ -166,9 +171,12 @@ function head() {
   $("av").style.cssText = `background:var(--av${n});color:var(--av${n}f)`;
   $("av").classList.toggle("talk", st.talking && st.me.mic_on);
   const dev = /\(([^)]+)\)\s*$/.exec(st.device || "");
-  $("sub").textContent = !st.running ? "The app is stopped" : !st.device ? "No headphones picked on the laptop" : st.ok ? (dev ? dev[1] : st.device) : "Headphones not connected";
-  $("sub").className = "sub" + (st.running && st.ok ? "" : " bad");
-  const warn = st.me.mic_on && st.mic_muted ? "Your mic is muted on the headset itself. Flip the mic arm down or press its mute button." : "";
+  const off = !!st.me.off;
+  $("power").classList.remove("hidden"); $("power").classList.toggle("red", off);
+  document.body.classList.toggle("z", off); $("main").inert = off;
+  $("sub").textContent = off ? "You're switched off. Press the power button to come back" : !st.running ? "The app is stopped" : !st.device ? "No headphones picked on the laptop" : st.ok ? (dev ? dev[1] : st.device) : "Headphones not connected";
+  $("sub").className = "sub" + (off || (st.running && st.ok) ? "" : " bad");
+  const warn = !off && st.me.mic_on && st.mic_muted ? "Your mic is muted on the headset itself. Flip the mic arm down or press its mute button." : "";
   $("note").textContent = warn; $("note").classList.toggle("hidden", !warn);
 }
 
@@ -180,6 +188,7 @@ document.addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b || !st) return;
   const toggle = k => { st.me[k] = !st.me[k]; send(k, st.me[k]); paint(); };
   if (navigator.vibrate) navigator.vibrate(8);
+  if (b.id === "power") { toggle("off"); head(); return; }
   if (b.id === "mute" || b.id === "boost") toggle(b.id);
   if (b.id === "mic") { if (st.has_mic) toggle("mic_on"); }
   if (b.dataset.sw) { b.classList.toggle("on"); send(b.dataset.sw, b.classList.contains("on"), b.dataset.id || undefined); paint(); }
@@ -193,7 +202,7 @@ async function poll() {
     const r = await fetch(api + "/state", {signal: c.signal}); clearTimeout(t);
     if (r.status === 404) { location.reload(); return; }  // a new code was made for this person
     const n = await r.json();
-    if (st) for (const k of ["mute", "mic_on", "boost", "echo"]) if (fresh(k)) n.me[k] = st.me[k];
+    if (st) for (const k of ["off", "mute", "mic_on", "boost", "echo"]) if (fresh(k)) n.me[k] = st.me[k];
     st = n; document.body.classList.remove("gone");
     if (!myTheme) theme(st.theme || "calm");
     const s = JSON.stringify([st.apps.map(a => a.key + a.name), st.people.map(p => p.id + p.name), st.has_mic]);
@@ -208,7 +217,7 @@ async function poll() {
     $("sub").textContent = "Can't reach the laptop. Is the app open, and are you on the same Wi-Fi?"; $("sub").className = "sub bad"; $("sub").style.whiteSpace = "normal";
     wait = 1500;
   }
-  if (!document.body.classList.contains("gone")) $("sub").style.whiteSpace = "";
+  if (!document.body.classList.contains("gone")) $("sub").style.whiteSpace = st.me.off ? "normal" : "";
   setTimeout(poll, wait);
 }
 theme(myTheme || "calm");

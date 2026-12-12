@@ -364,29 +364,42 @@ class MicThread(Worker):
                 time.sleep(2)
 
 
-def _tone(parts, vol=0.12):
-    """Little UI sound: list of (start_hz, end_hz, seconds, gap_after)."""
-    out = []
-    for f1, f2, dur, gap in parts:
-        n = int(SR * (dur + 0.06))
+def _taps(hits):
+    """Little UI sounds, like fingertips on wood: list of (when, pitch, ring, loudness, knock).
+    ring: how long it rings (seconds); knock: how much of the dull 'tk' of the touch itself."""
+    total = max(at + ring * 7 for at, _, ring, _, _ in hits) + 0.03
+    y = np.zeros(int(SR * total))
+    rng = np.random.default_rng(7)  # always the same sound
+    for at, f, ring, vol, knock in hits:
+        n = int(SR * ring * 7)
         t = np.arange(n) / SR
-        f = f1 * (f2 / f1) ** np.minimum(t / dur, 1.0)
-        phase = 2 * np.pi * np.cumsum(f) / SR
-        env = np.minimum(t / 0.008, 1.0) * np.exp(-np.maximum(t - dur * 0.4, 0) / (dur * 0.35))
-        out.append(np.sin(phase) * env * vol)
-        out.append(np.zeros(int(SR * gap)))
-    y = np.concatenate(out).astype(np.float32)
+        glide = t + 0.12 * 0.006 * (1 - np.exp(-t / 0.006))  # starts a touch higher, like a real tap
+        tap = np.sin(2 * np.pi * f * glide) * np.exp(-t / ring)
+        tap += 0.22 * np.sin(2 * np.pi * 2.76 * f * t) * np.exp(-t / (ring * 0.3))  # a wooden bar's overtone
+        tap += knock * np.convolve(rng.standard_normal(n), np.hanning(17) / 3, "same") * np.exp(-t / 0.0035)
+        tap *= 0.5 - 0.5 * np.cos(np.pi * np.minimum(t / 0.002, 1))  # no hard edge at the start
+        tap *= np.minimum((n - 1 - np.arange(n)) / (0.004 * SR), 1)  # nor at the end
+        a = int(SR * at)
+        y[a:a + n] += tap * vol
+    spec = np.fft.rfft(y)  # round off the highs
+    hz = np.fft.rfftfreq(len(y), 1 / SR)
+    y = np.fft.irfft(spec / np.sqrt(1 + (hz / 3200) ** 4), len(y)).astype(np.float32)
     return np.stack([y, y], 1)
 
 
 FX = {
-    "on": _tone([(520, 780, 0.09, 0)]),
-    "off": _tone([(600, 380, 0.09, 0)]),
-    "soft_on": _tone([(700, 900, 0.05, 0)], 0.06),
-    "soft_off": _tone([(700, 520, 0.05, 0)], 0.06),
-    "pick": _tone([(300, 420, 0.05, 0)], 0.07),
-    "drop": _tone([(420, 300, 0.06, 0)], 0.07),
-    "chime": _tone([(660, 660, 0.12, 0.0), (990, 990, 0.18, 0)], 0.08),
+    "on": _taps([(0, 392, 0.030, 0.07, 0.3), (0.075, 587, 0.042, 0.08, 0.25)]),
+    "off": _taps([(0, 587, 0.028, 0.06, 0.25), (0.075, 392, 0.040, 0.075, 0.3)]),
+    "soft_on": _taps([(0, 523, 0.026, 0.06, 0.35)]),
+    "soft_off": _taps([(0, 392, 0.026, 0.06, 0.35)]),
+    "pick": _taps([(0, 330, 0.018, 0.05, 0.4), (0.05, 494, 0.022, 0.045, 0.2)]),
+    "drop": _taps([(0, 165, 0.034, 0.11, 0.5), (0.085, 247, 0.018, 0.035, 0.3), (0.135, 247, 0.014, 0.016, 0.3)]),
+    "chime": _taps([(0, 392, 0.09, 0.05, 0.15), (0.11, 523, 0.10, 0.05, 0.12), (0.22, 784, 0.13, 0.045, 0.1)]),
+    # a card folding out or in: light ticks for the rows, then one soft thock
+    "unfold": _taps([(i * 0.034, f, 0.010, 0.026 + i * 0.002, 0.9) for i, f in enumerate([392, 440, 523, 587, 659, 784, 880])]
+                    + [(0.30, 262, 0.032, 0.085, 0.45)]),
+    "fold": _taps([(i * 0.026, f, 0.010, 0.034 - i * 0.002, 0.9) for i, f in enumerate([784, 659, 587, 523, 440])]
+                  + [(0.17, 196, 0.034, 0.10, 0.5)]),
 }
 
 
@@ -697,7 +710,7 @@ class Engine:
                 "hear_media": True, "hear_voices": [], "mic": None}
 
     def _all_people(self, cfg):
-        people = {p["id"]: p for p in cfg.get("people", []) if p.get("id")}
+        people = {p["id"]: p for p in cfg.get("people", []) if p.get("id") and not p.get("off")}
         if cfg.get("auto_route") and (cfg.get("room") or {}).get("output"):
             people["room"] = self._room()
         if (cfg.get("call") or {}).get("on") and self.call_cable:
@@ -843,6 +856,8 @@ class Engine:
         p = self.person(pid)
         if not p:
             return {"ok": False, "error": "Unknown person"}
+        if p.get("off"):
+            return {"ok": False, "error": "Turn this card on first"}
         if not (p.get("mic") or {}).get("id"):
             return {"ok": False, "error": "Pick a mic first"}
         if not (p.get("output") or {}).get("id"):

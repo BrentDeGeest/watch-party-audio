@@ -52,7 +52,40 @@ main{padding:18px 22px 10px}
 @keyframes pop{from{opacity:0;transform:scale(.96) translateY(6px)}to{opacity:1;transform:none}}
 .card.talking{border-color:var(--accent)}
 .card.flash{border-color:var(--accent);box-shadow:0 0 0 3px var(--talk-ring)}
-.card.dragging{z-index:20;position:relative;border-color:var(--accent);box-shadow:0 14px 40px #000a;transition:none;cursor:grabbing;animation:none}
+.card.dragging,#guests.dragging{z-index:20;position:relative;border-color:var(--accent);box-shadow:0 18px 44px #000a;transition:none;cursor:grabbing;animation:none}
+.card.dragging *{cursor:grabbing}
+/* a carried card gets little legs that kick */
+.card.dragging::before,.card.dragging::after{content:"";position:absolute;bottom:-24px;left:calc(50% - 34px);width:20px;height:26px;border-radius:0 0 7px 5px;
+  background:linear-gradient(var(--accent),var(--accent)) 0 0/8px 100% no-repeat,linear-gradient(var(--accent),var(--accent)) 0 100%/100% 8px no-repeat;transform-origin:4px 0;animation:kick .26s ease-in-out infinite alternate}
+.card.dragging::after{left:calc(50% + 24px);animation-delay:-.26s}
+.card.landing::before,.card.landing::after{display:none}
+@keyframes kick{from{transform:rotate(32deg)}to{transform:rotate(-32deg)}}
+.face{width:38px;height:38px;flex:none}
+.face .eye{fill:#fff}.face .pupil{fill:#16181b}.face .ink{stroke:currentColor;stroke-width:2.6;fill:none;stroke-linecap:round;stroke-linejoin:round}
+/* small cards: only the top, the volume and the status line */
+.more{display:grid;grid-template-rows:minmax(0,1fr)}
+.more>div{overflow:hidden;min-height:0;display:flex;flex-direction:column;gap:11px}
+.card.small .more{height:0;margin-top:-11px;visibility:hidden}
+.card.small [data-k=remove]{display:none}
+.fold{border:none;background:none;color:var(--muted);cursor:pointer;padding:2px;border-radius:8px;display:flex;transition:color .15s,transform .12s var(--spring)}
+.fold:hover{color:var(--text)}.fold:active{transform:scale(.85)}
+.fold svg{transition:transform .3s var(--spring);transform:rotate(180deg)}
+.fold[aria-expanded=false] svg{transform:none}
+.card .vol:has(.fold){grid-template-columns:22px 1fr 42px 22px}
+/* switched off: grey, and only the power button works */
+.card.z>:not(.head),.card.z>.head>:not([data-k=power]),.lrow.away{filter:grayscale(1);opacity:.35}
+.card.z,.card.z *{cursor:default}
+.card.z [data-k=power]{cursor:pointer}
+.power{width:34px;height:34px;border-radius:50%;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none;padding:0;transition:background .2s,border-color .2s,color .2s,transform .12s var(--spring);border:1px solid}
+.power:active{transform:scale(.85)}
+.foot{display:flex;align-items:center;gap:8px;margin-top:-4px}.foot .status{flex:1}
+#guests{margin:16px 22px 0;background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:12px 16px}
+#guests:has(+main){margin-bottom:0}
+#guests .card{background:var(--hover)}
+#guestGrid{margin-top:12px}
+#guestFold svg{transition:transform .25s var(--spring)}
+#guests.folded #guestFold svg{transform:rotate(-90deg)}
+#guests.folded #guestGrid{display:none}
 #srcCard{grid-column:1/-1;flex-direction:row;align-items:center;flex-wrap:wrap;gap:10px 18px}
 #srcCard .slider{flex:1;min-width:240px}
 #srcCard #srcErr:empty{display:none}
@@ -95,6 +128,7 @@ main{padding:18px 22px 10px}
 .mchip.talk{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-fg)}
 .mchip.bad{background:var(--warn-bg);border-color:var(--warn);color:#e8c890}
 .mchip.in{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
+.mchip.gone{opacity:.4;filter:grayscale(1);pointer-events:none}
 .mchip.out{background:var(--off-bg);border-color:var(--off);color:var(--off-fg)}
 .pick{display:flex;gap:10px;flex-wrap:wrap}
 .pick>div{flex:1;min-width:240px;background:var(--card2);border-radius:var(--r-sm);padding:7px 12px;font-size:13px}
@@ -171,6 +205,8 @@ dialog::backdrop{background:#000a}
   <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2z"/><path d="M15 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2z"/><path d="M4 15v-3a8 8 0 0 1 16 0v3"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M7 6a7.75 7.75 0 1 0 10 0"/><path d="M12 4v8"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
   <symbol id="i-plug" viewBox="0 0 24 24"><path d="M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5z"/><path d="M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5z"/><path d="M3 21l2.5 -2.5"/><path d="M18.5 5.5l2.5 -2.5"/></symbol>
@@ -186,6 +222,13 @@ dialog::backdrop{background:#000a}
 </header>
 <div id="srcNote" class="hidden" style="margin:12px 22px 0"></div>
 <main><div class="grid" id="people"></div></main>
+<section id="guests">
+  <div class="head"><button class="grip" id="guestGrip" title="Drag to move this section up or down" aria-label="Move the guests section"></button>
+    <button class="btn ghost" id="guestFold" style="padding:4px" title="Fold or unfold" aria-label="Fold or unfold guests"></button>
+    <span style="font-weight:600;font-size:15px">Guests</span><span class="status" id="guestCount" style="flex:1"></span>
+    <button class="btn pill" id="addGuest"></button></div>
+  <div class="grid" id="guestGrid"></div>
+</section>
 <section class="panel">
   <div class="slider"><span class="lbl">Voices</span><input type="range" id="voiceVol" min="0" max="150" step="1"><span id="voiceVolOut"></span></div>
   <div class="slider"><span class="lbl" title="How loud you must talk before your mic opens">Mic gate</span><input type="range" id="gate" min="-70" max="-20" step="1"><span id="gateOut"></span></div>
@@ -208,7 +251,8 @@ let cfg = null, devices = {speakers: [], mics: []}, status = {people: {}}, sig =
 // a name is being typed or a card is being dragged.
 let focusAt = 0, drag = null;
 document.addEventListener("focusin", () => { focusAt = Date.now(); });
-const busy = () => !!drag || sliding || (document.activeElement.matches("select, input.name") && Date.now() - focusAt < 8000);
+let settleUntil = 0;  // a card is still landing: don't redraw it
+const busy = () => !!drag || Date.now() < settleUntil || sliding || (document.activeElement.matches("select, input.name") && Date.now() - focusAt < 8000);
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const icon = (n, cls = "i") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -301,15 +345,18 @@ function deviceOptions(list, selected, opts) {
 
 function hears(p, id) { return p.hear_voices === "all" || (p.hear_voices || []).includes(id); }
 
-function lrow(k, attrs, on, label, vol, title) {
-  return `<div class="lrow ${on ? "" : "off"}"><button class="sw ${on ? "on" : ""}" data-k="${k}" ${attrs} title="${esc(title)}" aria-label="${esc(label)}"></button>
+function lrow(k, attrs, on, label, vol, title, away) {
+  return `<div class="lrow ${on ? "" : "off"} ${away ? "away" : ""}" ${away ? "inert" : ""}><button class="sw ${on ? "on" : ""}" data-k="${k}" ${attrs} title="${esc(title)}" aria-label="${esc(label)}"></button>
     <span title="${esc(title)}">${esc(label)}</span>
     <input type="range" min="0" max="150" step="1" value="${vol}" data-k="${k}_vol" ${attrs} aria-label="${esc(label)} volume">
-    <span class="pct">${on ? vol + "%" : "off"}</span></div>`;
+    <span class="pct">${away ? "away" : on ? vol + "%" : "off"}</span></div>`;
 }
 
+// switched-off cards show last; cfg.people keeps the real order, so they return to their own spot
+const shown = list => [...list.filter(p => !p.off), ...list.filter(p => p.off)];
+
 function listenRows(p) {
-  const others = cfg.people.filter(o => o.id !== p.id);
+  const others = shown(cfg.people).filter(o => o.id !== p.id && !(o.guest && o.off));
   let html = lrow("hear_media", "", p.hear_media !== false, "Device", p.media_vol ?? 100, "Everything the laptop plays");
   const keys = Object.keys(apps);
   if (appsOk && keys.length) {
@@ -321,7 +368,7 @@ function listenRows(p) {
   if (others.length) {
     html += `<div class="chips"><button class="btn pill ${p.hear_voices === "all" ? "is-on" : ""}" data-k="hear_all" title="Hear everyone who talks, including people added later">Everyone</button></div>`;
     for (const o of others) {
-      html += lrow("hear_one", `data-who="${o.id}"`, hears(p, o.id), o.name, (p.hear_vol || {})[o.id] ?? 100, "Hear " + o.name + (o.mic ? "" : " (no mic yet)"));
+      html += lrow("hear_one", `data-who="${o.id}"`, hears(p, o.id), o.name, (p.hear_vol || {})[o.id] ?? 100, o.off ? o.name + " is switched off" : "Hear " + o.name + (o.mic ? "" : " (no mic yet)"), o.off);
     }
   }
   return html;
@@ -365,8 +412,9 @@ function updateCall() {
   const cs = (status.call || {}), lv = $("callLevel");
   if (lv) lv.style.width = Math.round(Math.min(1, (cs.level || 0) * 1.5) * 100) + "%";
   const box = $("callChips"); if (!box) return;
-  const chips = cfg.people.map(p => {
+  const chips = shown(cfg.people).filter(p => !(p.guest && p.off)).map(p => {
     const s = status.people[p.id] || {};
+    if (p.off) return [p, "gone", "power", "away", "Their card is switched off"];
     if (!inCall(p)) return [p, "out", "micoff", "not in the call", "Click to add to the call"];
     if (!p.mic) return [p, "out", "micoff", "no mic picked", "Pick a mic on their card first"];
     if (!p.mic_on) return [p, "out", "micoff", "mic off", "Their mic button is off. Click here to leave them out of the call"];
@@ -386,7 +434,7 @@ function card(p, idx) {
   const [bg, fg] = AV[idx % AV.length];
   const micCls = !p.mic ? "" : p.mic_on ? "on" : "muted";
   const micTitle = !p.mic ? "Pick a mic below first" : p.mic_on ? "Mic on: others hear you. Click to mute" : "Mic muted. Click to talk";
-  return `<div class="card" data-id="${p.id}">
+  return `<div class="card ${p.off ? "z" : ""} ${p.small ? "small" : ""}" data-id="${p.id}">
     <div class="head">
       <button class="grip" data-k="grip" title="Drag to move" aria-label="Drag to move">${icon("grip")}</button>
       <div class="av" style="background:${bg};color:${fg}">${esc((p.name || "?").trim().charAt(0).toUpperCase())}</div>
@@ -394,10 +442,12 @@ function card(p, idx) {
         <select class="devsel" data-k="output" title="Where ${esc(p.name)} hears it">${deviceOptions(devices.speakers, p.output, {none: "Pick headphones…", source: srcId})}</select></div>
       <button class="mic ${micCls}" data-k="mic_on" title="${micTitle}" aria-label="Mic">${icon(p.mic_on && p.mic ? "mic" : "micoff")}</button>
       <button class="phone" data-k="phone" title="Use a phone as remote for ${esc(p.name)}" aria-label="Phone remote">${icon("phone")}</button>
-      <button class="btn ghost" data-k="remove" title="Remove ${esc(p.name)}" aria-label="Remove" style="padding:6px">${icon("x")}</button>
+      <button class="power ${p.off ? "is-off" : "is-on"}" data-k="power" title="${p.off ? "Turn on: everything comes back as it was" : "Turn off: no sound and no mic, settings are kept"}" aria-label="Turn ${esc(p.name)} ${p.off ? "on" : "off"}">${icon("power")}</button>
     </div>
-    <div class="vol" title="${esc(p.name)}'s volume">${icon("vol")}<input type="range" data-k="volume" min="0" max="150" step="1" value="${p.volume}"><span data-out="volume">${p.volume}%</span></div>
+    <div class="vol" title="${esc(p.name)}'s volume">${icon("vol")}<input type="range" data-k="volume" min="0" max="150" step="1" value="${p.volume}"><span data-out="volume">${p.volume}%</span>
+      <button class="fold" data-k="fold" title="Show less or more" aria-expanded="${!p.small}" aria-label="Show less or more of ${esc(p.name)}'s card">${icon("down")}</button></div>
     <div class="meter big" title="What ${esc(p.name)} hears"><i data-k="level"></i></div>
+    <div class="more" ${p.small ? "inert" : ""}><div>
     <div class="row">
       <label class="swrow" title="Clearer dialogue: louder voices, softer explosions"><button class="sw ${p.boost ? "on" : ""}" data-k="boost" aria-label="Voice boost"></button>Voice boost</label>
       <span style="flex:1"></span>
@@ -414,7 +464,8 @@ function card(p, idx) {
     <div><div class="section">Listen to</div><div class="lrows">${listenRows(p)}</div></div>
     ${micHF && p.mic_on ? `<div class="note warn">Bluetooth mic on: these headphones are in phone-call mode, so your sound now plays through the call channel (lower quality) instead of going silent. Mute the mic to get full quality back, or pick the laptop mic instead.</div>`
       : micHF ? `<div class="note warn">This is a Bluetooth headset mic. Turning it on switches those headphones to phone-call quality, so its level only shows while it's on or being tested. The laptop mic or a wired/USB mic avoids that.</div>` : ""}
-    <div class="status" data-k="status"></div>
+    </div></div>
+    <div class="foot"><span class="status" data-k="status"></span><button class="btn ghost" data-k="remove" title="Remove ${esc(p.name)}" aria-label="Remove ${esc(p.name)}" style="padding:4px">${icon("x")}</button></div>
   </div>`;
 }
 
@@ -429,12 +480,40 @@ function sourceCard() {
   </div>`;
 }
 
+async function addPerson(guest) {
+  const p = await (await fetch("/api/new-person", {method: "POST"})).json();
+  if (guest) {
+    const used = cfg.people.map(x => x.name); let n = 1;
+    while (used.includes("Guest " + n)) n++;
+    Object.assign(p, {guest: true, name: "Guest " + n}); cfg.settings.guests_folded = false;
+  }
+  cfg.people.push(p); save(); render(); updateLive();
+  const c = document.querySelector(`.card[data-id="${p.id}"]`);
+  if (c) { c.style.animation = ""; c.scrollIntoView({behavior: "smooth", block: "nearest"}); c.querySelector(".name").select(); }
+}
+// where the Guests section sits: above the cards, below them, or below the settings
+function placeGuests() {
+  const g = $("guests"), main = document.querySelector("main"), panel = document.querySelector(".panel"), at = cfg.settings.guests_at || "middle";
+  const before = at === "top" ? main : at === "bottom" ? panel.nextElementSibling : panel;
+  if (before !== g && g.nextElementSibling !== before) document.body.insertBefore(g, before);
+}
+$("guestGrip").innerHTML = icon("grip"); $("guestFold").innerHTML = icon("down"); $("addGuest").innerHTML = icon("plus") + " Add guest";
+$("addGuest").onclick = () => addPerson(true);
+$("guestFold").onclick = () => { cfg.settings.guests_folded = !cfg.settings.guests_folded; $("guests").classList.toggle("folded", cfg.settings.guests_folded); save(); };
+
 let firstRender = true;
 function render() {
   const el = $("people");
-  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + callCard() + cfg.people.map(card).join("") +
+  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + callCard() + shown(cfg.people.filter(p => !p.guest)).map(p => card(p, cfg.people.indexOf(p))).join("") +
     `<button class="add" id="addPerson">${icon("plus")} Add person</button>`;
-  if (!firstRender) el.querySelectorAll(".card").forEach(c => c.style.animation = "none");  // only animate new cards
+  const gs = cfg.people.filter(p => p.guest), here = gs.filter(p => !p.off).length;
+  $("guestGrid").innerHTML = shown(gs).map(p => card(p, cfg.people.indexOf(p))).join("") ||
+    `<div class="status">Friends over? Add them here. Their card stays ready for next time.</div>`;
+  $("guestCount").textContent = gs.length ? `${here} on, ${gs.length - here} off` : "";
+  $("guests").classList.toggle("folded", !!cfg.settings.guests_folded);
+  placeGuests();
+  document.querySelectorAll(".card.z>:not(.head),.card.z>.head>:not([data-k=power])").forEach(x => x.inert = true);
+  if (!firstRender) document.querySelectorAll(".card").forEach(c => c.style.animation = "none");  // only animate new cards
   firstRender = false;
   $("autoRoute").className = "btn pill " + (cfg.auto_route ? "is-on" : "is-off");
   $("srcRow").classList.toggle("hidden", !!auto.active);
@@ -450,12 +529,7 @@ function render() {
     };
     showSourceVolume(true);
   }
-  $("addPerson").onclick = async () => {
-    const p = await (await fetch("/api/new-person", {method: "POST"})).json();
-    cfg.people.push(p); save(); render(); updateLive();
-    const c = document.querySelector(`.card[data-id="${p.id}"]`);
-    if (c) { c.style.animation = ""; c.scrollIntoView({behavior: "smooth", block: "nearest"}); c.querySelector(".name").select(); }
-  };
+  $("addPerson").onclick = () => addPerson(false);
   $("source").innerHTML = deviceOptions(devices.speakers.filter(s => !s.handsfree), cfg.source, {none: "Pick the device Windows plays on…"});
   $("running").textContent = cfg.running ? "Running" : "Stopped";
   $("running").className = "btn pill " + (cfg.running ? "is-on" : "is-off");
@@ -465,7 +539,7 @@ function render() {
   $("voiceVol").value = cfg.settings.voice_volume; $("voiceVolOut").textContent = cfg.settings.voice_volume + "%";
   $("gate").value = cfg.settings.gate_db; $("gateOut").textContent = cfg.settings.gate_db + " dB";
   const kt = cfg.settings.keys_target ?? "room";
-  $("keysTarget").innerHTML = [["room", "Room speakers"], ...cfg.people.map(p => [p.id, p.name]), ["", "Nobody"]]
+  $("keysTarget").innerHTML = [["room", "Room speakers"], ...cfg.people.filter(p => !p.off || p.id === kt).map(p => [p.id, p.name + (p.off ? " (off)" : "")]), ["", "Nobody"]]
     .map(([v, n]) => `<option value="${esc(v)}" ${v === kt ? "selected" : ""}>${esc(n)}</option>`).join("");
   $("keysTarget").disabled = !auto.active;
   fillAll();
@@ -569,6 +643,12 @@ document.addEventListener("click", e => {
   const c = b.closest(".card"), k = b.dataset.k;
   if (!c || !k || k === "grip") return;
   const p = person(c.dataset.id);
+  if (k === "fold") {
+    p.small = !p.small; save(); settleUntil = Date.now() + 750;
+    b.setAttribute("aria-expanded", !p.small); fx(p.id, p.small ? "fold" : "unfold"); foldCard(c, p.small);
+    return;
+  }
+  if (k === "power") { setOff(p, !p.off); return; }
   if (k === "phone") { showQr(p.id); return; }
   if (k === "remove") {
     c.style.transition = "opacity .2s, transform .2s"; c.style.opacity = "0"; c.style.transform = "scale(.95)";
@@ -620,61 +700,185 @@ document.addEventListener("click", e => {
 });
 
 // --- drag cards to change the order ----------------------------------------
-function rects() { return new Map([...document.querySelectorAll("#people .card[data-id]")].map(c => [c, c.getBoundingClientRect()])); }
-function slideFrom(before) {  // the other cards glide to their new spots
-  for (const [c, a] of before) {
-    if (c === (drag && drag.c)) continue;
+// A carried card swings behind the mouse, kicks its legs and looks where it's going.
+const calm = matchMedia("(prefers-reduced-motion:reduce)").matches;
+const SPRING = "cubic-bezier(.3,1.35,.5,1)", clamp = (v, m) => Math.max(-m, Math.min(m, v));
+const CARDS = ".card[data-id]:not([data-id=room])";
+function rects(root = document) { return new Map([...root.querySelectorAll(CARDS)].map(c => [c.dataset.id, c.getBoundingClientRect()])); }
+function slideFrom(before, hop) {  // the other cards glide to their new spots, with a little hop
+  for (const c of document.querySelectorAll(CARDS)) {
+    const a = before.get(c.dataset.id); if (!a || (drag && c === drag.c)) continue;
+    c.getAnimations().forEach(x => { if (x.id === "glide") x.cancel(); });
     const b = c.getBoundingClientRect(), dx = a.left - b.left, dy = a.top - b.top;
-    if (!dx && !dy) continue;
-    c.style.transition = "none"; c.style.transform = `translate(${dx}px,${dy}px)`;
-    requestAnimationFrame(() => { c.style.transition = "transform .3s var(--spring)"; c.style.transform = ""; });
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    c.gliding = Date.now() + 260;
+    c.animate(calm || !hop ? [{transform: `translate(${dx}px,${dy}px)`}, {transform: "none"}]
+      : [{transform: `translate(${dx}px,${dy}px)`}, {transform: `translate(${dx * .45}px,${dy * .45 - 16}px) rotate(${dx > 0 ? -3 : 3}deg) scale(.97,1.03)`, offset: .45},
+         {transform: "translate(0,0) scale(1.03,.96)", offset: .8}, {transform: "none"}], {duration: calm ? 200 : 420, easing: "ease-out", id: "glide"});
   }
 }
+const FACE = `<svg class="face" viewBox="0 0 38 38" aria-hidden="true"><circle class="eye" cx="12.5" cy="15" r="6"/><circle class="eye" cx="25.5" cy="15" r="6"/>
+  <g class="look"><circle class="pupil" cx="12.5" cy="15" r="2.8"/><circle class="pupil" cx="25.5" cy="15" r="2.8"/></g><ellipse class="mouth pupil" cx="19" cy="28" rx="3.2" ry="3"/></svg>`;
+const DIZZY = `<svg class="face" viewBox="0 0 38 38" aria-hidden="true"><path class="ink" d="M8 11l6 4l-6 4M30 11l-6 4l6 4M13 26q3 4 6 0t6 0"/></svg>`;
+
+// fold a card in or out: the rows flip on a hinge, click click click, and the card clacks shut
+function foldCard(c, small, carried) {
+  const more = c.querySelector(".more"), inner = more.firstElementChild, rows = [...inner.children];
+  (c.folding || []).forEach(a => a.cancel());
+  more.inert = small;
+  c.classList.remove("small");
+  const full = inner.scrollHeight, n = rows.length, end = () => { c.classList.toggle("small", small); c.folding.forEach(a => a.cancel()); };
+  c.folding = [];
+  if (calm) { end(); return; }
+  const step = small ? 18 : 34, one = small ? 120 : 210, total = (n - 1) * step + one;
+  const run = (el, frames, opts) => { const a = el.animate(frames, {fill: "both", ...opts}); c.folding.push(a); return a; };
+  const shut = {height: "0px", marginTop: "-11px"}, open = {height: full + "px", marginTop: "0px"};
+  run(more, small ? [open, shut] : [shut, {height: full + 9 + "px", marginTop: "0px", offset: .86}, open], {duration: total, easing: small ? "ease-in" : "ease-out"}).onfinish = () => {
+    end();
+    if (!carried) c.animate([{transform: "none"}, {transform: small ? "scale(1.015,.95)" : "scale(.992,1.014)", offset: .35}, {transform: "scale(.997,1.008)", offset: .7}, {transform: "none"}], {duration: 190, easing: "ease-out"});
+  };
+  rows.forEach((r, i) => {
+    r.style.transformOrigin = "50% 0";
+    const closed = {transform: "perspective(420px) rotateX(-88deg)", opacity: 0}, flat = {transform: "perspective(420px) rotateX(0deg)", opacity: 1};
+    if (small) run(r, [flat, closed], {duration: one, delay: (n - 1 - i) * step, easing: "ease-in"});
+    else run(r, [closed, {transform: "perspective(420px) rotateX(20deg)", opacity: 1, offset: .62}, {transform: "perspective(420px) rotateX(-7deg)", opacity: 1, offset: .84}, flat], {duration: one, delay: i * step, easing: "ease-out"});
+  });
+}
+
+function lift(el, e, kind) {
+  el.getAnimations().forEach(a => a.cancel());
+  const r = el.getBoundingClientRect();
+  drag = {c: el, kind, px: e.clientX, py: e.clientY, ox: e.clientX, oy: e.clientY + scrollY, x: 0, y: 0, vx: 0, vy: 0, rot: 0, moved: false};
+  el.classList.remove("landing"); el.classList.add("dragging");
+  el.style.transformOrigin = `${e.clientX - r.left}px ${e.clientY - r.top}px`;
+  const av = kind === "card" && el.querySelector(".av");
+  if (av) av.innerHTML = FACE;
+  if (kind === "section") el.classList.add("folded"); else if (!el.classList.contains("small")) foldCard(el, true, true);
+  requestAnimationFrame(carry);
+}
+function carry(t) {
+  const d = drag; if (!d) return;
+  const sy = scrollY;  // near an edge: scroll along
+  if (d.py > innerHeight - 50) scrollBy(0, 9); else if (d.py < 50) scrollBy(0, -9);
+  if (scrollY !== sy) swapOver();
+  const tx = d.kind === "section" ? 0 : d.px - d.ox, ty = d.py + scrollY - d.oy;
+  if (calm) { d.x = tx; d.y = ty; }
+  else {
+    d.vx = (d.vx + (tx - d.x) * .2) * .62; d.vy = (d.vy + (ty - d.y) * .2) * .62;
+    d.x += d.vx; d.y += d.vy;
+    d.rot += (clamp(d.vx * .8, 16) - d.rot) * .16;
+  }
+  const stretch = calm ? 0 : clamp(Math.abs(d.vy) * .004, .08), wob = calm ? 0 : Math.sin(t / 85) * 1.1;
+  d.c.style.transform = d.kind === "section" ? `translateY(${d.y}px) rotate(${wob * .25}deg)`
+    : `translate(${d.x}px,${d.y}px) rotate(${d.rot + wob}deg) scale(${1.03 - stretch},${1.03 + stretch})`;
+  const look = d.c.querySelector(".look");
+  if (look) {
+    look.setAttribute("transform", `translate(${clamp(d.vx * .3, 2.8)} ${clamp(d.vy * .3, 2.8)})`);
+    d.c.querySelector(".mouth").setAttribute("ry", 2.4 + Math.min(4, Math.hypot(d.vx, d.vy) * .18));  // faster = more scared
+  }
+  requestAnimationFrame(carry);
+}
+// moving an element in the page shifts it: take that out, so it stays under the mouse
+function reinsert(el, before, parent) {
+  const a = el.getBoundingClientRect(), sy = scrollY;
+  parent.insertBefore(el, before);
+  const b = el.getBoundingClientRect(), dx = b.left - a.left, dy = b.top - a.top + scrollY - sy;
+  drag.ox += dx; drag.oy += dy; drag.x -= dx; drag.y -= dy; drag.moved = true;
+  el.style.transform = `translate(${drag.x}px,${drag.y}px)`;
+}
 document.addEventListener("pointerdown", e => {
-  const g = e.target.closest(".grip"); if (!g) return;
+  const g = e.target.closest(".grip"); if (!g || drag) return;
   e.preventDefault();
-  const c = g.closest(".card");
-  drag = {c, ox: e.clientX, oy: e.clientY, moved: false};
-  c.classList.add("dragging");
-  c.style.transform = "scale(1.03) rotate(-.6deg)";
-  g.setPointerCapture(e.pointerId);
-  fx(c.dataset.id, "pick");
+  if (g.id === "guestGrip") { lift($("guests"), e, "section"); return; }
+  lift(g.closest(".card"), e, "card");
+  fx(drag.c.dataset.id, "pick");
 });
 document.addEventListener("pointermove", e => {
-  if (!drag) return;
-  const {c} = drag;
-  const place = () => c.style.transform = `translate(${e.clientX - drag.ox}px,${e.clientY - drag.oy}px) scale(1.03) rotate(-.6deg)`;
-  place();
-  const over = [...document.querySelectorAll("#people .card[data-id]:not([data-id=room])")].find(o => {
-    if (o === c) return false;
+  if (drag) { drag.px = e.clientX; drag.py = e.clientY; swapOver(); }
+});
+function swapOver() {
+  const d = drag;
+  if (d.kind === "section") {  // the Guests section swaps with the cards or the settings once past their middle
+    const g = d.c, mid = x => { const b = x.getBoundingClientRect(); return b.top + b.height / 2; };
+    const up = g.previousElementSibling, down = g.nextElementSibling, box = x => x && (x.matches("main") || x.matches(".panel"));
+    const other = box(up) && d.py < mid(up) ? up : box(down) && d.py > mid(down) ? down : null;
+    if (!other) return;
+    const was = other.getBoundingClientRect().top;
+    reinsert(g, other === up ? up : down.nextElementSibling, document.body);
+    const dy = was - other.getBoundingClientRect().top;
+    other.animate([{transform: `translateY(${dy}px)`}, {transform: "none"}], {duration: calm ? 150 : 380, easing: SPRING});
+    return;
+  }
+  const c = d.c, over = [...c.parentNode.querySelectorAll(CARDS)].find(o => {
+    if (o === c || o.classList.contains("z") || o.gliding > Date.now()) return false;
     const b = o.getBoundingClientRect();
-    return e.clientX > b.left && e.clientX < b.right && e.clientY > b.top && e.clientY < b.bottom;
+    return d.px > b.left && d.px < b.right && d.py > b.top && d.py < b.bottom;
   });
   if (!over) return;
-  const before = rects(), cr = before.get(c);
-  const list = [...c.parentNode.children], ci = list.indexOf(c), oi = list.indexOf(over);
-  c.parentNode.insertBefore(c, ci < oi ? over.nextSibling : over);
-  const nr = c.getBoundingClientRect();
-  drag.ox += nr.left - cr.left; drag.oy += nr.top - cr.top; drag.moved = true;
-  place();
-  slideFrom(before);
-});
+  const before = rects(c.parentNode), list = [...c.parentNode.children];
+  reinsert(c, list.indexOf(c) < list.indexOf(over) ? over.nextSibling : over, c.parentNode);
+  slideFrom(before, true);
+}
 function endDrag() {
-  if (!drag) return;
-  const {c, moved} = drag;
+  const d = drag; if (!d) return;
+  const {c, kind, moved} = d;
   drag = null;
-  c.style.transition = "transform .3s var(--spring)"; c.style.transform = "";
-  setTimeout(() => { c.classList.remove("dragging"); c.style.transition = ""; }, 300);
+  const from = c.style.transform; c.style.transform = "";
+  c.classList.add("landing");
+  const fall = calm ? 120 : 190, squash = calm || kind === "section" ? 0 : 520;
+  settleUntil = Date.now() + fall + squash + 80;
+  c.animate([{transform: from}, {transform: "none"}], {duration: fall, easing: "ease-in"}).onfinish = () => {
+    c.style.transformOrigin = "50% 100%";
+    if (!squash || !c.isConnected) return;
+    const av = c.querySelector(".av"); if (av) av.innerHTML = DIZZY;
+    c.animate([{transform: "none"}, {transform: "scale(1.09,.84)", offset: .18}, {transform: "scale(.95,1.07) translateY(-7px)", offset: .42},
+      {transform: "scale(1.04,.95)", offset: .66}, {transform: "scale(.99,1.02)", offset: .84}, {transform: "none"}], {duration: squash, easing: "ease-in-out"});
+    const me = c.getBoundingClientRect();
+    for (const o of c.parentNode.querySelectorAll(".card")) {  // the floor shakes: closer cards jump higher
+      if (o === c) continue;
+      const b = o.getBoundingClientRect(), far = Math.hypot(b.left - me.left, b.top - me.top), h = Math.max(2, 12 - far / 70);
+      o.animate([{transform: "none"}, {transform: `translateY(${-h}px) rotate(${b.left < me.left ? -.8 : .8}deg)`, offset: .4}, {transform: "none"}], {duration: 300, delay: Math.min(120, far / 8), easing: "ease-out"});
+    }
+  };
+  const open = kind === "section" ? !cfg.settings.guests_folded : !person(c.dataset.id).small;
+  settleUntil += open ? 750 : 0;
+  setTimeout(() => {
+    c.classList.remove("dragging", "landing"); c.style.transformOrigin = "";
+    if (open && kind === "section") c.classList.remove("folded");
+    else if (open) { fx(c.dataset.id, "unfold"); foldCard(c, false); }
+  }, fall + Math.max(0, squash - 130));
+  setTimeout(() => {
+    if (!drag && !busy()) { render(); updateLive(); }
+    else devicesChanged = true;
+  }, fall + squash + (open ? 850 : 100));
+  if (kind === "section") {
+    if (moved) { const n = c.nextElementSibling; cfg.settings.guests_at = n.matches("main") ? "top" : n.matches(".panel") ? "middle" : "bottom"; save(); }
+    return;
+  }
   fx(c.dataset.id, "drop");
-  if (moved) {
-    const order = [...document.querySelectorAll("#people .card[data-id]:not([data-id=room])")].map(x => x.dataset.id);
-    cfg.people.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-    save();
-    setTimeout(() => { if (!busy()) render(); updateLive(); }, 320);  // avatar colours follow the order
+  if (moved) {  // only the dragged group's switched-on cards trade places; everyone else keeps their spot
+    const order = [...c.parentNode.querySelectorAll(CARDS + ":not(.z)")].map(x => x.dataset.id);
+    const slots = cfg.people.map((p, i) => order.includes(p.id) ? i : -1).filter(i => i >= 0);
+    const moving = order.map(id => person(id)), next = cfg.people.slice();
+    slots.forEach((slot, i) => { next[slot] = moving[i]; });
+    cfg.people = next; save();
   }
 }
 document.addEventListener("pointerup", endDrag);
 document.addEventListener("pointercancel", endDrag);
+
+// switch a card off (grey, last in its list) or back on (back to its own spot)
+function setOff(p, off) {
+  const before = rects();
+  p.off = off; save(); render(); updateLive();
+  const c = document.querySelector(`.card[data-id="${p.id}"]`);
+  slideFrom(before, true);
+  if (!off) setTimeout(() => fx(p.id, "on"), 900);  // once their headphones play again
+  settleUntil = Date.now() + 450;
+  if (off && !calm) c.querySelectorAll(":scope>:not(.head),:scope>.head>:not([data-k=power])").forEach(x =>
+    x.animate([{filter: "grayscale(0)", opacity: 1}, {filter: "grayscale(1)", opacity: .35}], {duration: 420, easing: "ease-out"}));
+  toast(off ? `${p.name} is switched off` : `${p.name} is back`, "", "power");
+}
 
 $("source").onchange = e => { cfg.source = findDev(devices.speakers, e.target.value); save(); render(); };
 $("keysTarget").onchange = e => { cfg.settings.keys_target = e.target.value; save(); };
@@ -744,8 +948,8 @@ function connectionToasts() {  // "Zelina's HS80 connected" / "... disconnected"
   const now = {};
   for (const p of [...cfg.people, {id: "room", name: "Room speakers", output: (cfg.room || {}).output}]) {
     const s = status.people[p.id] || {};
-    now[p.id] = s.output === "ok";
-    if (prevOut && p.output && cfg.running && prevOut[p.id] !== undefined && prevOut[p.id] !== now[p.id]) {
+    now[p.id] = p.off ? undefined : s.output === "ok";
+    if (prevOut && p.output && cfg.running && prevOut[p.id] !== undefined && now[p.id] !== undefined && prevOut[p.id] !== now[p.id]) {
       const dev = shortName(p.output.name), who = p.id === "room" ? "Room speakers" : p.name + "'s";
       toast(now[p.id] ? `${who} ${dev} connected` : `${who} ${dev} disconnected`, now[p.id] ? "" : "warn", now[p.id] ? "head" : "alert");
       const c = document.querySelector(`.card[data-id="${p.id}"]`);
@@ -771,14 +975,16 @@ function updateLive() {
     q("test").textContent = s.testing ? "Testing… talk now" : "Test mic";
     q("test").classList.toggle("on", !!s.testing);
     let txt = "", cls = "";
-    if (!cfg.running) txt = "Stopped";
+    if (p.off) txt = "Switched off";
+    else if (!cfg.running) txt = "Stopped";
     else if (!p.output) { txt = isRoom ? "Pick where the room sound plays" : "Pick headphones to hear on"; cls = "warn"; }
     else if (s.output === "ok") {
       txt = `Playing · ${s.buffer_ms} ms buffer`; cls = "ok";
       if (s.callmode) { txt = "Playing through the Bluetooth call channel (mic on)"; cls = "warn"; }
     }
     else if (s.output) { txt = s.output; cls = "bad"; }
-    if (cfg.running && p.mic_on && s.mic && s.mic !== "ok") txt += ` · mic: ${s.mic}`;
+    if (p.off) {}
+    else if (cfg.running && p.mic_on && s.mic && s.mic !== "ok") txt += ` · mic: ${s.mic}`;
     else if (cfg.running && p.mic_on && micMuted[p.id]) txt += " · mic is muted on the headset";
     q("status").textContent = txt;
   }

@@ -34,7 +34,7 @@ def _echo(v):
     return v
 
 
-FIELDS = {"volume": _num(0, 150), "mute": _flag, "boost": _flag, "mic_on": _flag, "mic_vol": _num(0, 200),
+FIELDS = {"off": _flag, "volume": _num(0, 150), "mute": _flag, "boost": _flag, "mic_on": _flag, "mic_vol": _num(0, 200),
           "echo": _echo, "delay": _num(0, 600), "hear_media": _flag, "media_vol": _num(0, 150)}
 
 
@@ -139,11 +139,11 @@ class Remote:
         self.seen[pid] = time.time()
         cfg, st = self.app.config, self.app.engine.status()
         p, mine = self.app.person(pid), st["people"].get(pid, {})
-        others = [{"id": o["id"], "name": o["name"], "mic": bool(o.get("mic")),
+        others = [{"id": o["id"], "name": o["name"], "mic": bool(o.get("mic")), "off": bool(o.get("off")),
                    "on": p["hear_voices"] == "all" or o["id"] in p["hear_voices"],
                    "vol": (p.get("hear_vol") or {}).get(o["id"], 100),
                    "talking": bool(st["people"].get(o["id"], {}).get("talking") and o.get("mic_on"))}
-                  for o in cfg["people"] if o["id"] != pid]
+                  for o in cfg["people"] if o["id"] != pid and not (o.get("guest") and o.get("off"))]
         apps = [{"key": k, "name": a["name"], "on": (p["apps"].get(k) or {}).get("on") is not False,
                  "vol": (p["apps"].get(k) or {}).get("vol", 100)} for k, a in st["apps"].items()] if st["apps_supported"] else []
         return {"rev": self.app.rev, "running": bool(cfg.get("running")), "theme": cfg["settings"].get("theme", "calm"),
@@ -156,6 +156,8 @@ class Remote:
     def change(self, pid, body):
         k, v = body.get("k"), body.get("v")
         base = ["people", pid]
+        if self.app.person(pid).get("off") and k != "off":
+            raise ValueError("this card is switched off")
         if k in FIELDS:
             if k == "mic_on" and not self.app.person(pid).get("mic"):
                 raise ValueError("no mic picked")

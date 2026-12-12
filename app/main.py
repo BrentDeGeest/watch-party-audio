@@ -65,6 +65,9 @@ def migrate(cfg):
         p.setdefault("echo", "off")      # echo filter: off, light, strong
         p.setdefault("media_vol", 100)   # how loud the device sound is, for this person
         p.setdefault("hear_vol", {})     # person id -> how loud that voice is, for this person
+        p.setdefault("off", False)       # card switched off: no sound, no mic, settings kept
+        p.setdefault("small", False)     # card folded to its small version
+        p.setdefault("guest", False)     # shown in the Guests section
         p.setdefault("apps", {})         # app key -> {"on", "vol"}, for this person
     cfg.setdefault("settings", {}).setdefault("ui_sounds", True)
     cfg["settings"].setdefault("keys_target", "room")  # volume keys: room speakers
@@ -222,7 +225,7 @@ class App:
 
     def _volume_keys(self):
         target = self.config.get("settings", {}).get("keys_target")
-        if not target or not self.auto_active():
+        if not target or not self.auto_active() or (self.person(target) or {}).get("off"):
             self.keys_armed = None
             return
         v = self.virtual()
