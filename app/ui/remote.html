@@ -40,20 +40,21 @@ input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;bac
 .big button{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 4px 11px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:14px;color:var(--muted);
   transition:background .2s,border-color .2s,color .2s,transform .12s var(--spring)}
 button:active{transform:scale(.95)}
-.big .on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-fg)}
-.big .red{background:var(--bad-bg);border-color:var(--bad);color:#f0c4c4}
+.big .on{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
+.big .red{background:var(--off-bg);border-color:var(--off);color:var(--off-fg)}
 .row{display:grid;grid-template-columns:46px 1fr;gap:0 12px;align-items:center;padding:9px 0}
 .row+.row{border-top:1px solid var(--line)}
 .row .n{display:flex;justify-content:space-between;font-size:15px}
 .row .n span:last-child{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
 .row.child{padding-left:14px}
 .row.talk .n span:first-child{color:var(--accent)}
-.sw{width:46px;height:27px;border-radius:14px;background:var(--card3);border:none;position:relative;padding:0;transition:background .25s}
-.sw::after{content:"";position:absolute;top:4px;left:4px;width:19px;height:19px;border-radius:50%;background:var(--muted);transition:left .25s var(--spring),background .25s}
-.sw.on{background:var(--sw-on)}.sw.on::after{left:23px;background:var(--accent-fg)}
+.sw{width:46px;height:27px;border-radius:14px;background:var(--off-sw);border:none;position:relative;padding:0;transition:background .25s}
+.sw::after{content:"";position:absolute;top:4px;left:4px;width:19px;height:19px;border-radius:50%;background:var(--off-fg);transition:left .25s var(--spring),background .25s}
+.sw.on{background:var(--on-sw)}.sw.on::after{left:23px;background:var(--on-fg)}
 .seg{display:flex;background:var(--card2);border-radius:20px;padding:3px}
 .seg button{flex:1;border:none;background:none;border-radius:17px;padding:8px 0;font-size:14px;color:var(--muted)}
-.seg button.on{background:var(--accent-bg);color:var(--accent-fg)}
+.seg button.on{background:var(--on-bg);color:var(--on-fg)}
+.seg button.on[data-v=off]{background:var(--off-bg);color:var(--off-fg)}
 .note{background:var(--warn-bg);color:#e8c890;border-radius:var(--r-sm);padding:10px 14px;font-size:14px}
 .themes{display:flex;gap:12px;justify-content:center;padding:4px}
 .themes button{width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:0}
@@ -147,9 +148,9 @@ function paint() {
   }
   const val = k => document.querySelector(`input[data-r="${k}"]`).value;
   $("volOut").textContent = val("volume") + "%"; $("delayOut").textContent = val("delay") + " ms";
-  big("mute", m.mute ? "mute" : "vol", m.mute ? "Muted" : "Mute", m.mute ? "red" : "");
-  big("mic", m.mic_on && st.has_mic ? "mic" : "micoff", !st.has_mic ? "No mic" : m.mic_on ? "Mic on" : "Mic off", m.mic_on && st.has_mic ? "on" : "");
-  big("boost", "talk", "Voice boost", m.boost ? "on" : "");
+  big("mute", m.mute ? "mute" : "vol", m.mute ? "Sound muted" : "Mute sound", m.mute ? "red" : "on");
+  big("mic", m.mic_on && st.has_mic ? "mic" : "micoff", !st.has_mic ? "No mic" : m.mic_on ? "Mic on" : "Mic off", !st.has_mic ? "" : m.mic_on ? "on" : "red");
+  big("boost", "talk", "Voice boost", m.boost ? "on" : "red");
   $("level").style.width = Math.min(1, st.level) * 100 + "%";
   if (st.has_mic) {
     $("micOut").textContent = val("mic_vol") + "%";
