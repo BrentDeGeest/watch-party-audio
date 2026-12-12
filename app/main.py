@@ -23,6 +23,7 @@ sys.path.insert(0, HERE)
 import engine as eng  # noqa: E402
 import devvol  # noqa: E402  (after engine: import order matters for Windows COM)
 import appaudio  # noqa: E402
+import callcheck  # noqa: E402
 import updater  # noqa: E402
 from version import APP_NAME, VERSION  # noqa: E402
 
@@ -56,11 +57,14 @@ def migrate(cfg):
         p.setdefault("mic_on", False)
         p.setdefault("hear_media", True)
         p.setdefault("hear_voices", "all")
+        p.setdefault("mic_vol", 100)     # how loud this person's mic is, for everyone and the call
+        p.setdefault("echo", "off")      # echo filter: off, light, strong
         p.setdefault("media_vol", 100)   # how loud the device sound is, for this person
         p.setdefault("hear_vol", {})     # person id -> how loud that voice is, for this person
         p.setdefault("apps", {})         # app key -> {"on", "vol"}, for this person
     cfg.setdefault("settings", {}).setdefault("ui_sounds", True)
     cfg["settings"].setdefault("keys_target", "room")  # volume keys: room speakers
+    cfg.setdefault("call", {"on": False, "people": "all"})  # everyone's mics as one mic for Discord
     cfg.setdefault("auto_route", True)
     cfg.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
     return cfg
@@ -81,7 +85,9 @@ ROUTE_PATH = os.path.join(DATA_DIR, "routing.json")
 class App:
     def __init__(self):
         self.engine = eng.Engine()
-        self.devices = {"speakers": [], "mics": [], "default_speaker": None}
+        self.devices = {"speakers": [], "mics": [], "default_speaker": None, "call_cable": None}
+        self.mic_muted = {}  # person id -> True when the mic is muted on the headset / in Windows
+        self.callcheck = callcheck.CallCheck(self.engine)
         self.route_lock = threading.RLock()
         self.route = self.load_route()
         self.refresh_devices()
@@ -102,8 +108,10 @@ class App:
             log("device list failed:", e)
             return False
         changed = [s["id"] for s in devices["speakers"]] != [s["id"] for s in self.devices["speakers"]]
+        changed = changed or devices["call_cable"] != self.devices["call_cable"]
         self.devices = devices
         self.engine.devices = devices["speakers"]
+        self.engine.call_cable = devices["call_cable"]
         return changed
 
     # --- automatic routing ---------------------------------------------------
@@ -177,6 +185,16 @@ class App:
                 except Exception as e:
                     self.route_error = f"Couldn't switch Windows' output: {e}"
                     log(self.route_error)
+
+    def check_mics(self):
+        """Headsets mute their own mic (a flipped-up arm, a button): Windows knows, so show it.
+        Also reads how much the Discord cable boosts, so the app can undo it."""
+        self.mic_muted = {p["id"]: bool(devvol.get(p["mic"]["id"]).get("mute"))
+                          for p in self.config.get("people", []) if (p.get("mic") or {}).get("id")}
+        call, cable = self.engine.outputs.get("call"), self.devices.get("call_cable")
+        if call and cable:
+            db = devvol.gain_db(cable["mic"]["id"])
+            call.cable_gain = 10 ** (-max(-20.0, min(30.0, db or 0.0)) / 20)
 
     # --- volume keys -----------------------------------------------------------
     # With automatic routing, volume keys (and headsets like the HS80 whose wheel
@@ -280,6 +298,8 @@ class App:
                 "effective_source": self.effective().get("source"),
                 "source_volume": devvol.get(src) if (src and not auto) else None,
                 "keys_event": self.keys_event,
+                "mic_muted": self.mic_muted,
+                "callcheck": self.callcheck.status(),
                 "update": self.update_info, "update_error": self.update_error}
 
     def check_update(self):
@@ -430,6 +450,7 @@ def background():
         if int(now) % 2 == 0:
             APP.route_tick()  # something switched Windows' output away: take it back
             APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id")))
+        APP.check_mics()
         APP.volume_keys()
         APP.engine.expire_tests()
         # window closed (and not just reloaded): stop
@@ -446,6 +467,7 @@ def main():
     APP = App()
     SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=background, daemon=True).start()
+    APP.callcheck.start()
     if "--no-window" not in sys.argv:
         open_window()
     SERVER.serve_forever()

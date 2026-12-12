@@ -23,6 +23,7 @@ import soundcard as sc
 from scipy import signal
 
 import appaudio
+import echo
 
 warnings.filterwarnings("ignore", module="soundcard")
 
@@ -65,13 +66,32 @@ def pick_virtual(speakers):
     return None
 
 
+# A virtual cable: what plays into its speaker side comes out of its mic side.
+# Other programs (Discord) can then pick that mic. (speaker name, mic name)
+CALL_CABLES = (("steam streaming microphone", "steam streaming microphone"),
+               ("cable input", "cable output"))
+
+
+def pick_call_cable(speakers, mics):
+    """The cable that carries everyone's mics into a call, or None."""
+    taken = pick_virtual(speakers)
+    for spk_hint, mic_hint in CALL_CABLES:
+        for s in speakers:
+            if spk_hint in s["name"].lower() and not (taken and taken["id"] == s["id"]):
+                for m in mics:
+                    if mic_hint in m.name.lower():
+                        return {"id": s["id"], "name": s["name"], "mic": {"id": m.id, "name": m.name}}
+    return None
+
+
 def list_devices():
     speakers = []
     for s in sc.all_speakers():
         speakers.append({"id": s.id, "name": s.name,
                          "virtual": is_virtual(s.name), "handsfree": is_handsfree(s.name)})
     mics = []
-    for m in sc.all_microphones():
+    all_mics = sc.all_microphones()
+    for m in all_mics:
         if is_virtual(m.name):
             continue
         mics.append({"id": m.id, "name": m.name, "handsfree": is_handsfree(m.name)})
@@ -79,7 +99,8 @@ def list_devices():
         default = sc.default_speaker().id
     except Exception:
         default = None
-    return {"speakers": speakers, "mics": mics, "default_speaker": default}
+    return {"speakers": speakers, "mics": mics, "default_speaker": default,
+            "call_cable": pick_call_cable(speakers, all_mics)}
 
 
 def _find(devices, dev_id, dev_name):
@@ -191,6 +212,7 @@ class SourceThread(Worker):
         super().__init__(engine, "source")
         self.dev_id, self.dev_name = dev_id, dev_name
         self.level = 0.0
+        self.tap = None  # callcheck.py puts a list here to listen along for a moment
 
     def run(self):
         while not self.stop_flag.is_set():
@@ -212,7 +234,11 @@ class SourceThread(Worker):
                         elif d.shape[1] > 2:
                             d = d[:, :2]
                         self.level = max(float(np.abs(d).max()) if len(d) else 0.0, self.level * 0.9)
-                        outs = self.engine.output_list()
+                        tap = self.tap
+                        if tap is not None:
+                            tap.append(d.copy())
+                        self.engine.echo_reference(d, "source")
+                        outs = [o for o in self.engine.output_list() if o.pid != "call"]  # no movie in the call
                         blocks = self.engine.read_app_blocks() if any(o.app_mode for o in outs) else None
                         for out in outs:
                             if out.app_mode and blocks is not None:
@@ -224,6 +250,47 @@ class SourceThread(Worker):
                 time.sleep(2)
 
 
+class EchoReference:
+    """What the room speakers play, handed to one mic's echo filter in step with that mic.
+
+    The filter can only learn an echo that stays equally late, so the timing must be
+    steady: corrections for clock drift are tiny and slow (unlike for playback)."""
+
+    FILL = int(0.03 * SR)
+
+    def __init__(self):
+        self.ring = Ring(1.0, channels=1)
+        self.fill = None
+        self.frac = 0.0
+        self.owed = 0  # samples that came too late: skip them, so the timing doesn't shift
+
+    def read(self):
+        if self.owed:
+            k = min(self.owed, self.ring.available())
+            self.ring.drop(k)
+            self.owed -= k
+        avail = self.ring.available() - self.owed
+        if self.fill is None:
+            if avail < self.FILL:
+                return np.zeros(BLOCK, np.float32)
+            self.fill = avail
+        self.fill = 0.998 * self.fill + 0.002 * avail
+        err = self.fill - self.FILL
+        if abs(avail - self.FILL) > 0.25 * SR:  # the speakers stopped or restarted: start over
+            self.ring.clear()
+            self.fill, self.owed, self.frac = None, 0, 0.0
+            return np.zeros(BLOCK, np.float32)
+        exact = BLOCK * (1.0 + max(-0.0003, min(0.0003, err / SR * 0.01))) + self.frac
+        need = int(round(exact))
+        self.frac = exact - need
+        raw, got = self.ring.read(need)
+        self.owed += need - got
+        raw = raw[:, 0]
+        if need == BLOCK:
+            return raw
+        return np.interp(np.linspace(0, need - 1, BLOCK), np.arange(need), raw).astype(np.float32)
+
+
 class MicThread(Worker):
     """Records one person's mic, gates out silence and sends it to listeners."""
 
@@ -233,6 +300,20 @@ class MicThread(Worker):
         self.dev_id, self.dev_name = dev_id, dev_name
         self.level_db = -90.0
         self.talking = False
+        self.ref = None      # EchoReference while the echo filter is on
+        self.filter = None
+
+    def _clean(self, mono):
+        """Echo filter, when this person has it on."""
+        level = self.engine.person(self.pid).get("echo")
+        if level not in echo.LEVELS:
+            self.ref = self.filter = None
+            return mono
+        if self.filter is None:
+            self.filter, self.ref = echo.EchoFilter(level), EchoReference()
+        if self.filter.level != level:
+            self.filter.set_level(level)
+        return self.filter.process(mono, self.ref.read())
 
     def run(self):
         hold = 0.0
@@ -249,9 +330,14 @@ class MicThread(Worker):
                     while not self.stop_flag.is_set():
                         d = rec.record(numframes=BLOCK).astype(np.float32, copy=False)
                         mono = d.mean(axis=1) if d.ndim == 2 else d
+                        if len(mono) == BLOCK:
+                            mono = self._clean(mono)
                         rms = float(np.sqrt(np.mean(mono ** 2))) if len(mono) else 0.0
-                        self.level_db = 20 * math.log10(rms + 1e-9)
-                        if self.level_db > self.engine.settings().get("gate_db", -45):
+                        db = 20 * math.log10(rms + 1e-9)
+                        # Mic volume comes after the gate, so a lower volume never cuts your words off
+                        vol = (float(self.engine.person(self.pid).get("mic_vol", 100)) / 100) ** 2
+                        self.level_db = db + 20 * math.log10(vol + 1e-9)
+                        if db > self.engine.settings().get("gate_db", -45):
                             hold = 0.35  # keep the gate open a moment after you stop talking
                         else:
                             hold -= len(mono) / SR
@@ -261,7 +347,7 @@ class MicThread(Worker):
                         gain = float(ramp[-1]) if len(ramp) else gain
                         if gain < 0.001 and target == 0:
                             continue
-                        st = np.repeat((mono * ramp)[:, None], 2, 1)
+                        st = np.repeat((mono * ramp * vol)[:, None], 2, 1)
                         if self.engine.person(self.pid).get("mic_on"):
                             for out in self.engine.output_list():
                                 if out.pid != self.pid and out.hears_voice(self.pid):
@@ -371,6 +457,8 @@ def wants_app_mix(p, keys):
 class OutputThread(Worker):
     """Plays the mix for one person on their device."""
 
+    blocksize = BLOCK
+
     def __init__(self, engine, pid, dev_id, dev_name):
         super().__init__(engine, f"out-{pid}")
         self.pid = pid
@@ -424,7 +512,7 @@ class OutputThread(Worker):
                     self.status = "device not connected"
                     time.sleep(2)
                     continue
-                with spk.player(samplerate=SR, channels=2, blocksize=BLOCK) as player:
+                with spk.player(samplerate=SR, channels=2, blocksize=self.blocksize) as player:
                     self.status = "ok"
                     if not self.was_ok:  # headset (re)connected: little chime in it
                         self.was_ok = True
@@ -433,7 +521,10 @@ class OutputThread(Worker):
                     self.fill = None
                     self.opened_at = time.time()
                     while not self.stop_flag.is_set():
-                        player.play(self._next_block())
+                        block = self._next_block()
+                        if self.pid == "room":
+                            self.engine.echo_reference(block, "room")
+                        player.play(block)
             except Exception as e:
                 self.status = f"error: {e}"
                 self.was_ok = False
@@ -535,6 +626,23 @@ class OutputThread(Worker):
         return out.astype(np.float32)
 
 
+class CallThread(OutputThread):
+    """Plays everyone's mics (and nothing else) into the virtual cable that
+    Discord uses as its microphone."""
+
+    blocksize = 2 * BLOCK   # a call has time for a bit more safety than a movie
+    cable_gain = 0.0   # silent until main.py measured it: undoes the cable's own boost (Steam's adds 30 dB)
+
+    def _next_block(self):
+        out = self._take_voices() * 1.5
+        peak = float(np.abs(out).max())
+        if peak > 0.9:
+            out = np.tanh(out)
+            peak = float(np.abs(out).max())
+        self.level = max(min(peak, 1.0), self.level * 0.85)
+        return (out * self.cable_gain).astype(np.float32)
+
+
 class Engine:
     def __init__(self):
         self.lock = threading.Lock()
@@ -545,12 +653,16 @@ class Engine:
         self.tests = {}  # person id -> time their Test mic ends
         self.apps = {}  # programs playing on the source: key -> {"name", "pids", "active"}
         self.app_captures = {}
+        self.call_cable = None  # {"id", "name", "mic"}: where the Discord mic mix goes
         self.devices = []  # speaker list from list_devices(), kept fresh by main.py
 
     # --- read access for the worker threads -------------------------------
     def person(self, pid):
         if pid == "room":
             return self._room()
+        if pid == "call":
+            return {"id": "call", "output": self.call_cable, "mic": None,
+                    "hear_voices": (self.cfg.get("call") or {}).get("people", "all")}
         for p in self.cfg.get("people", []):
             if p.get("id") == pid:
                 return p
@@ -567,6 +679,8 @@ class Engine:
         people = {p["id"]: p for p in cfg.get("people", []) if p.get("id")}
         if cfg.get("auto_route") and (cfg.get("room") or {}).get("output"):
             people["room"] = self._room()
+        if (cfg.get("call") or {}).get("on") and self.call_cable:
+            people["call"] = {"id": "call", "output": self.call_cable, "mic": None}
         return people
 
     def _effective_output(self, p):
@@ -581,6 +695,15 @@ class Engine:
                     if s.get("handsfree") and bt_base(s["name"]) == base:
                         return {"id": s["id"], "name": s["name"], "callmode": True}
         return out
+
+    def echo_reference(self, block, origin):
+        """The room sound, for mics with the echo filter on: what the app sends to the
+        room speakers, or the source device itself when that is what plays in the room."""
+        if origin == ("room" if "room" in self.outputs else "source"):
+            for m in list(self.mics.values()):
+                ref = m.ref
+                if ref:
+                    ref.ring.write(block.mean(axis=1, keepdims=True))
 
     def settings(self):
         return self.cfg.get("settings", {})
@@ -618,7 +741,7 @@ class Engine:
             for pid, p in people.items():
                 out = self._effective_output(p)
                 if running and out.get("id") and out.get("id") != src_id and pid not in self.outputs:
-                    o = OutputThread(self, pid, out["id"], out.get("name"))
+                    o = (CallThread if pid == "call" else OutputThread)(self, pid, out["id"], out.get("name"))
                     o.callmode = bool(out.get("callmode"))
                     self.outputs[pid] = o
                     o.start()
@@ -642,7 +765,7 @@ class Engine:
 
     def play_fx(self, pid, kind):
         """A little UI sound in one person's own headphones (never the TV)."""
-        if not self.settings().get("ui_sounds", True) or kind not in FX or pid == "room":
+        if not self.settings().get("ui_sounds", True) or kind not in FX or pid in ("room", "call"):
             return
         o = self.outputs.get(pid)
         if o and not o.fx.available():
@@ -732,6 +855,8 @@ class Engine:
                 "talking": bool(m and m.talking),
                 "testing": self.testing(pid),
             }
+        c = self.outputs.get("call")
+        st["call"] = {"output": c.status if c else None, "level": round(c.level, 3) if c else 0}
         return st
 
     def shutdown(self):

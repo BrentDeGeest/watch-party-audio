@@ -47,7 +47,6 @@ def _endpoint(dev_id):
                 break
         if ev is None:
             raise RuntimeError("device not found")
-        _cache.clear()
         _cache[dev_id] = ev
     return ev
 
@@ -69,3 +68,12 @@ def set_volume(dev_id, volume):
 def set_mute(dev_id, mute):
     ev = _endpoint(dev_id)
     ev.SetMute(1 if mute else 0, None)
+
+
+def gain_db(dev_id):
+    """The device's own volume in dB (0 = leaves the sound as it is), or None."""
+    try:
+        return float(_endpoint(dev_id).GetMasterVolumeLevel())
+    except Exception:
+        _cache.pop(dev_id, None)
+        return None

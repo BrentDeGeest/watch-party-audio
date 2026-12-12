@@ -32,6 +32,8 @@ Click **Check for updates** at the bottom of the panel, then **Install update**.
 
 ### Good to know
 
+- **Discord calls**: turn on *Discord mic* in the panel, then pick the input and output device it shows under Voice & Video in Discord. Everyone's mic goes into the call as one mic. Needs a virtual cable: the Steam Streaming Microphone that comes with Steam, or the free VB-CABLE.
+- **Echo filter** (per mic): takes the room speakers' sound back out of that mic.
 - **Bluetooth mics**: a Bluetooth headset can't play good sound and use its mic at the same time. Using its mic switches it to phone-call quality. Use a wired or USB mic for talking. The panel warns you.
 - **Several Bluetooth headphones** share one Bluetooth chip. Two usually works; three or more can stutter. Connect the soundbar by cable (HDMI ARC or optical) to keep Bluetooth free, or use USB Bluetooth transmitters (each one shows up as its own device).
 - The panel adds about 40 ms on top of each device's own delay, and grows its buffer by itself if a device stutters.
@@ -46,6 +48,8 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Watch Party
 ## For developers
 
 - `app/engine.py`: the audio engine (loopback capture, per-person mix, clock-drift correction, mic gate)
+- `app/echo.py`: the echo filter
+- `app/callcheck.py`: notices when Discord's sound doesn't reach the app
 - `app/main.py`: local web server (127.0.0.1 only) and window
 - `app/ui/index.html`: the panel
 - `Watch Party Audio (dev).bat`: run from the source folder

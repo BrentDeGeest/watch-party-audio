@@ -94,6 +94,23 @@ main{padding:18px 22px 10px}
 .slider{display:grid;grid-template-columns:52px 1fr 54px;align-items:center;gap:8px}
 .slider span:last-child{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted);font-size:12.5px}
 .vol{display:grid;grid-template-columns:22px 1fr 46px;align-items:center;gap:8px;color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:20px;background:var(--card2);padding:2px}
+.seg button{border:none;background:none;border-radius:18px;padding:3px 12px;font-size:12.5px;color:var(--muted);cursor:pointer;transition:background .2s,color .2s,transform .12s var(--spring)}
+.seg button:hover{color:var(--text)}
+.seg button:active{transform:scale(.94)}
+.seg button.on{background:var(--accent-bg);color:var(--accent-fg)}
+#callCard{grid-column:1/-1}
+#callCard .head{cursor:default}
+.mchip{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--line2);background:var(--card2);border-radius:20px;padding:5px 12px;font-size:13px;cursor:pointer;
+  transition:background .15s,border-color .15s,color .15s,transform .12s var(--spring)}
+.mchip svg.i{width:16px;height:16px}
+.mchip:hover{border-color:var(--muted)}
+.mchip:active{transform:scale(.95)}
+.mchip.talk{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-fg)}
+.mchip.bad{background:var(--warn-bg);border-color:var(--warn);color:#e8c890}
+.mchip.out{border-style:dashed;background:none;color:var(--dim)}
+.pick{display:flex;gap:10px;flex-wrap:wrap}
+.pick>div{flex:1;min-width:240px;background:var(--card2);border-radius:var(--r-sm);padding:7px 12px;font-size:13px}
 .vol span{text-align:right;font-variant-numeric:tabular-nums;font-size:13px;color:var(--text)}
 input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:18px;background:transparent;cursor:pointer;--p:50%}
 input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:3px;background:linear-gradient(to right,var(--accent) var(--p),var(--card3) var(--p))}
@@ -207,6 +224,7 @@ function applyTheme(t) {
 applyTheme(localStorage.wpaTheme || "calm");
 const shortName = n => { const m = /\(([^)]+)\)\s*$/.exec(n || ""); return (m ? m[1] : n || "").replace(/^\d+\s*-\s*/, ""); };
 
+let micMuted = {}, callState = {};
 let auto = {active: false}, effSrc = null, apps = {}, appsOk = false, appsSig = "", keysSeq = null;
 let saveTimer = null;
 function save() {
@@ -291,6 +309,46 @@ function roomCard() {
   </div>`;
 }
 
+// One mic for Discord with everyone in it (a virtual cable carries it)
+const inCall = p => { const c = (cfg.call || {}).people ?? "all"; return c === "all" || c.includes(p.id); };
+function callCard() {
+  const on = !!(cfg.call || {}).on, cable = devices.call_cable;
+  if (!cable) return on ? `<div class="card" id="callCard"><div class="note warn">Discord mic needs a virtual cable: the one that comes with Steam (Steam Streaming Microphone) or the free VB-CABLE. Neither was found.</div></div>` : "";
+  return `<div class="card" id="callCard">
+    <div class="head"><div class="av" style="background:var(--card2);color:var(--muted)">${icon("head")}</div>
+      <div class="who"><span style="font-weight:600;font-size:15px">Discord mic</span><span class="status">${on ? "One mic for the call, with everyone in it" : "Turn on to put everyone's mic in your Discord call"}</span></div>
+      ${on ? `<div class="meter" style="max-width:120px" title="What the call hears"><i id="callLevel"></i></div>` : ""}
+      <button class="sw ${on ? "on" : ""}" id="callOn" aria-label="Discord mic"></button></div>
+    ${on ? `<div class="chips"><span class="lbl">In the call</span><span class="chips" id="callChips"></span></div>
+    <div class="pick"><div><div class="status">Discord input device</div>${esc(cable.mic.name)}</div>
+      <div><div class="status">Discord output device</div>${esc(effSrc ? effSrc.name : "")}</div></div>` : ""}
+    <div class="note warn hidden" id="callWarn"></div>
+  </div>`;
+}
+let callSig = "";
+function updateCall() {
+  const w = $("callWarn"); if (!w) return;
+  const cc = callState || {};
+  w.classList.toggle("hidden", !cc.skips);
+  if (cc.skips) w.textContent = `Discord plays straight to ${cc.device ? shortName(cc.device) : "another device"}, so the others can't hear the call. In Discord, under Voice & Video, set Output Device to ${effSrc ? effSrc.name : "the sound source"}.`;
+  const cs = (status.call || {}), lv = $("callLevel");
+  if (lv) lv.style.width = Math.round(Math.min(1, (cs.level || 0) * 1.5) * 100) + "%";
+  const box = $("callChips"); if (!box) return;
+  const chips = cfg.people.map(p => {
+    const s = status.people[p.id] || {};
+    if (!inCall(p)) return [p, "out", "micoff", "not in the call", "Click to add to the call"];
+    if (!p.mic) return [p, "out", "micoff", "no mic picked", "Pick a mic on their card first"];
+    if (!p.mic_on) return [p, "", "micoff", "mic off", "Their mic button is off. Click here to leave them out of the call"];
+    if (s.mic && s.mic !== "ok") return [p, "bad", "alert", s.mic, ""];
+    if (micMuted[p.id]) return [p, "bad", "micoff", "muted on headset", "Flip the mic arm down or press the headset's mute button"];
+    return [p, s.talking ? "talk" : "", "mic", s.talking ? "talking" : "ready", "Click to leave out of the call"];
+  });
+  const sg = JSON.stringify(chips.map(([p, ...x]) => [p.id, p.name, ...x]));
+  if (sg === callSig && box.children.length) return;
+  callSig = sg;
+  box.innerHTML = chips.map(([p, cls, ic, txt, title]) => `<button class="mchip ${cls}" data-call="${p.id}" title="${esc(title)}">${icon(ic)}${esc(p.name)}, ${esc(txt)}</button>`).join("");
+}
+
 function card(p, idx) {
   const srcId = effSrc && effSrc.id;
   const micHF = p.mic && devices.mics.some(m => m.id === p.mic.id && m.handsfree);
@@ -317,7 +375,10 @@ function card(p, idx) {
     <div class="sep"></div>
     <div class="row"><label>Mic</label><select data-k="mic">${deviceOptions(devices.mics, p.mic, {none: "No mic", mic: true})}</select>
       <button class="btn" data-k="test" title="Hear your own mic for 5 seconds">Test mic</button></div>
+    <div class="slider" title="How loud ${esc(p.name)}'s voice is for everyone else and the Discord call"><span class="lbl">Mic vol.</span><input type="range" data-k="mic_vol" min="0" max="200" step="1" value="${p.mic_vol ?? 100}" aria-label="Mic volume"><span data-out="mic_vol">${p.mic_vol ?? 100}%</span></div>
     <div class="meter" title="Mic level"><i data-k="mic_level"></i></div>
+    <div class="row" title="Takes the room speakers' sound back out of this mic. Strong removes more, but can make the voice a bit thinner"><label>Echo filter</label><span style="flex:1"></span>
+      <div class="seg">${[["off", "Off"], ["light", "Light"], ["strong", "Strong"]].map(([v, n]) => `<button data-k="echo" data-v="${v}" class="${(p.echo || "off") === v ? "on" : ""}">${n}</button>`).join("")}</div></div>
     <div><div class="section">Listen to</div><div class="lrows">${listenRows(p)}</div></div>
     ${micHF && p.mic_on ? `<div class="note warn">Bluetooth mic on: these headphones are in phone-call mode, so your sound now plays through the call channel (lower quality) instead of going silent. Mute the mic to get full quality back, or pick the laptop mic instead.</div>`
       : micHF ? `<div class="note warn">This is a Bluetooth headset mic. Turning it on switches those headphones to phone-call quality, so its level only shows while it's on or being tested. The laptop mic or a wired/USB mic avoids that.</div>` : ""}
@@ -339,7 +400,7 @@ function sourceCard() {
 let firstRender = true;
 function render() {
   const el = $("people");
-  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + cfg.people.map(card).join("") +
+  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + callCard() + cfg.people.map(card).join("") +
     `<button class="add" id="addPerson">${icon("plus")} Add person</button>`;
   if (!firstRender) el.querySelectorAll(".card").forEach(c => c.style.animation = "none");  // only animate new cards
   firstRender = false;
@@ -430,7 +491,7 @@ document.addEventListener("input", e => {
     p.name = e.target.value;
     const av = c.querySelector(".av"); if (av) av.textContent = (p.name || "?").trim().charAt(0).toUpperCase();
   }
-  if (k.endsWith("_vol")) {
+  if (k.endsWith("_vol") && k !== "mic_vol") {
     const v = +e.target.value, t = e.target.dataset;
     if (k === "hear_media_vol") p.media_vol = v;
     if (k === "app_vol") { p.apps = p.apps || {}; (p.apps[t.app] = p.apps[t.app] || {}).vol = v; }
@@ -438,9 +499,9 @@ document.addEventListener("input", e => {
     const row = e.target.closest(".lrow");
     if (!row.classList.contains("off")) row.querySelector(".pct").textContent = v + "%";
   }
-  if (k === "volume" || k === "delay") {
+  if (k === "volume" || k === "delay" || k === "mic_vol") {
     p[k] = +e.target.value;
-    c.querySelector(`[data-out="${k}"]`).textContent = p[k] + (k === "volume" ? "%" : " ms");
+    c.querySelector(`[data-out="${k}"]`).textContent = p[k] + (k === "delay" ? " ms" : "%");
   }
   save();
 });
@@ -457,6 +518,21 @@ document.addEventListener("change", e => {
 
 document.addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.id === "callOn") {
+    cfg.call = {people: "all", ...cfg.call, on: !(cfg.call || {}).on};
+    b.classList.toggle("on", cfg.call.on); save();
+    toast(cfg.call.on ? "Discord mic is on" : "Discord mic is off", "", cfg.call.on ? "mic" : "micoff");
+    setTimeout(() => { render(); updateLive(); }, 260);
+    return;
+  }
+  if (b.dataset.call) {
+    const all = cfg.people.map(p => p.id), id = b.dataset.call;
+    let list = all.filter(x => inCall(person(x)));
+    list = list.includes(id) ? list.filter(x => x !== id) : [...list, id];
+    cfg.call.people = list.length === all.length ? "all" : list;
+    save(); updateCall();
+    return;
+  }
   const c = b.closest(".card"), k = b.dataset.k;
   if (!c || !k || k === "grip") return;
   const p = person(c.dataset.id);
@@ -465,6 +541,10 @@ document.addEventListener("click", e => {
     setTimeout(() => { cfg.people = cfg.people.filter(x => x !== p); save(); render(); updateLive(); }, 200);
     toast(`${p.name} removed`, "", "x");
     return;
+  }
+  if (k === "echo") {
+    p.echo = b.dataset.v; b.parentNode.querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+    fx(p.id, p.echo === "off" ? "soft_off" : "soft_on"); save(); return;
   }
   if (k === "boost") { p.boost = !p.boost; b.classList.toggle("on", p.boost); fx(p.id, p.boost ? "soft_on" : "soft_off"); save(); return; }
   if (k === "mute") {
@@ -619,14 +699,16 @@ function updateLive() {
     }
     else if (s.output) { txt = s.output; cls = "bad"; }
     if (cfg.running && p.mic_on && s.mic && s.mic !== "ok") txt += ` · mic: ${s.mic}`;
+    else if (cfg.running && p.mic_on && micMuted[p.id]) txt += " · mic is muted on the headset";
     q("status").textContent = txt;
   }
+  updateCall();
 }
 
 async function poll() {
   try {
     const st = await (await fetch("/api/state")).json();
-    status = st.status;
+    status = st.status; micMuted = st.mic_muted || {}; callState = st.callcheck || {};
     $("ver").textContent = "Version " + st.version;
     const wasActive = auto.active;
     auto = st.auto || {active: false}; effSrc = st.effective_source;
