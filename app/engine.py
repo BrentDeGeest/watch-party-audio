@@ -240,6 +240,8 @@ class SourceThread(Worker):
                         self.engine.echo_reference(d, "source")
                         outs = [o for o in self.engine.output_list() if o.pid != "call"]  # no movie in the call
                         blocks = self.engine.read_app_blocks() if any(o.app_mode for o in outs) else None
+                        if blocks is not None and self.engine.apps_failing():
+                            blocks = None  # better the normal sound than a missing app
                         for out in outs:
                             if out.app_mode and blocks is not None:
                                 out.media.write(out.app_mix(blocks))
@@ -389,54 +391,73 @@ FX = {
 
 
 class AppCaptureThread(Worker):
-    """Records one program's sound on its own (all its processes) into a ring."""
+    """Records one program's sound on its own. Usually that's one main process
+    (helpers included); a program that runs twice gets one recording each."""
 
     def __init__(self, engine, key, pids):
         super().__init__(engine, f"app-{key}")
         self.key, self.pids = key, list(pids)
-        self.ring = Ring(1.0)
-        self.primed = False
-        self.stats = {"under": 0, "drop": 0, "reads": 0}
+        self.rings = {pid: Ring(1.0) for pid in self.pids}
+        self.primed = set()
+        self.stats = {"under": 0, "drop": 0, "reads": 0, "retries": 0}
+        self.bad_since = time.time()  # None while every recording works
+
+    def failing(self):
+        """Broken for a while: people should get the normal sound instead."""
+        return self.bad_since is not None and time.time() - self.bad_since > 2
 
     def run(self):
-        recs = []
+        recs, retry_at = {}, 0
         try:
-            for pid in self.pids:
-                try:
-                    recs.append(appaudio.ProcessRecorder(pid))
-                except Exception as e:
-                    self.status = f"error: {e}"
-            if not recs:
-                return
-            self.status = "ok"
             while not self.stop_flag.is_set():
-                parts = [r.read() for r in recs]
-                parts = [x for x in parts if x is not None and len(x)]
-                if parts:
-                    n = min(len(x) for x in parts)
-                    self.ring.write(sum(x[:n] for x in parts))
+                if len(recs) < len(self.pids) and time.time() >= retry_at:
+                    for pid in self.pids:
+                        if pid not in recs:
+                            try:
+                                recs[pid] = appaudio.ProcessRecorder(pid)
+                            except Exception as e:
+                                self.status = f"error: {e}"
+                                self.stats["retries"] += 1
+                                print(f"recording {self.key} ({pid}) failed, trying again: {e}", flush=True)
+                    retry_at = time.time() + 1.5
+                    if len(recs) == len(self.pids):
+                        self.status, self.bad_since = "ok", None
+                for pid, r in list(recs.items()):
+                    try:
+                        x = r.read()
+                    except Exception as e:
+                        self.status = f"error: {e}"
+                        self.bad_since = self.bad_since or time.time()
+                        r.close()
+                        del recs[pid]
+                        continue
+                    if x is not None and len(x):
+                        self.rings[pid].write(x)
                 time.sleep(0.004)
         finally:
-            for r in recs:
+            for r in recs.values():
                 r.close()
 
     def take(self):
         """One block, or None while it's filling up."""
-        avail = self.ring.available()
-        if avail > 0.12 * SR:  # got ahead: catch up
-            self.stats["drop"] += 1
-            self.ring.drop(avail - int(0.03 * SR))
-            avail = self.ring.available()
-        if not self.primed:
-            if avail < 3 * BLOCK:  # 30 ms cushion: app sound arrives in uneven bursts
-                return None
-            self.primed = True
-        d, got = self.ring.read(BLOCK)
+        mix = None
+        for pid, ring in self.rings.items():
+            avail = ring.available()
+            if avail > 0.12 * SR:  # got ahead: catch up
+                self.stats["drop"] += 1
+                ring.drop(avail - int(0.03 * SR))
+                avail = ring.available()
+            if pid not in self.primed:
+                if avail < 3 * BLOCK:  # 30 ms cushion: app sound arrives in uneven bursts
+                    continue
+                self.primed.add(pid)
+            d, got = ring.read(BLOCK)
+            if got < BLOCK:
+                self.stats["under"] += 1
+                self.primed.discard(pid)
+            mix = d if mix is None else mix + d
         self.stats["reads"] += 1
-        if got < BLOCK:
-            self.stats["under"] += 1
-            self.primed = False
-        return d
+        return mix
 
 
 def app_gain(p, key):
@@ -784,6 +805,9 @@ class Engine:
     def read_app_blocks(self):
         return {k: c.take() for k, c in list(self.app_captures.items())}
 
+    def apps_failing(self):
+        return any(c.failing() for c in list(self.app_captures.values()))
+
     def _update_apps(self, running, people):
         keys = set(self.apps)
         needed = running and appaudio.supported() and any(wants_app_mix(p, keys) for p in people.values())
@@ -838,7 +862,8 @@ class Engine:
 
     def status(self):
         st = {"source": None, "people": {}, "apps_supported": appaudio.supported(),
-              "apps": {k: {"name": v["name"], "active": v["active"]} for k, v in self.apps.items()}}
+              "apps": {k: {"name": v["name"], "active": v["active"]} for k, v in self.apps.items()},
+              "app_recording": {k: c.status for k, c in list(self.app_captures.items())}}
         if self.source:
             st["source"] = {"status": self.source.status, "level": round(self.source.level, 3)}
         for p in list(self.cfg.get("people", [])) + [{"id": "room"}]:

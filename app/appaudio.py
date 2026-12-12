@@ -60,8 +60,23 @@ def app_name(key, display=""):
     return key.replace("-", " ").replace("_", " ").title()
 
 
+def main_process(proc):
+    """The program's first process. Discord and browsers play sound from helper
+    processes; recording the main one includes all of them in one go."""
+    try:
+        name = proc.name().lower()
+        while True:
+            up = proc.parent()
+            if up is None or up.name().lower() != name:
+                return proc.pid
+            proc = up
+    except Exception:
+        return proc.pid
+
+
 def list_apps(dev_id):
-    """Programs with a sound session on this device: {key: {"name", "pids", "active"}}."""
+    """Programs with a sound session on this device: {key: {"name", "pids", "active"}}.
+    "pids" are main processes: normally one per program."""
     if AudioUtilities is None or not dev_id:
         return {}
     apps = {}
@@ -84,7 +99,9 @@ def list_apps(dev_id):
             if key in HIDDEN or _is_watch_party(proc):
                 continue
             a = apps.setdefault(key, {"name": app_name(key, c.GetDisplayName() or ""), "pids": [], "active": False})
-            a["pids"].append(pid)
+            main = main_process(proc)
+            if main not in a["pids"]:
+                a["pids"].append(main)
             a["active"] = a["active"] or state == 1
     except Exception:
         return {}
@@ -186,8 +203,9 @@ def supported():
     return _supported is not False
 
 
-class ProcessRecorder:
-    """Records the sound of one program (and its child processes), 48 kHz stereo float."""
+class _Recording:
+    """Records the sound of one program (and its child processes), 48 kHz stereo float.
+    Use ProcessRecorder: Windows refuses a second recording of the same process."""
 
     def __init__(self, pid):
         global _supported
@@ -195,19 +213,21 @@ class ProcessRecorder:
         params = _ACT_PARAMS(1, pid, 0)  # 1 = process loopback, 0 = include this process tree
         self._params = params
         pv = _PROPVARIANT_BLOB(65, 0, 0, 0, ctypes.sizeof(params), ctypes.cast(byref(params), c_void_p))
-        h = _Handler()
-        op = POINTER(IActivateAudioInterfaceAsyncOperation)()
         fn = ctypes.windll.Mmdevapi.ActivateAudioInterfaceAsync
         fn.restype = HRESULT
+        h = _Handler()
+        op = POINTER(IActivateAudioInterfaceAsyncOperation)()
         try:
             fn(ctypes.c_wchar_p("VAD\\Process_Loopback"), byref(IAudioClient._iid_), byref(pv),
                h.QueryInterface(IActivateAudioInterfaceCompletionHandler), byref(op))
-        except Exception:
-            _supported = False
-            raise
-        if not h.done.wait(5) or h.error:
-            _supported = False
-            raise RuntimeError(h.error or "activation timed out")
+            if not h.done.wait(5):
+                h.error = "activation timed out"
+        except Exception as e:
+            h.error = repr(e)
+        if h.error:
+            if _supported is None:  # never worked on this PC: hide the app list
+                _supported = False
+            raise RuntimeError(h.error)
         _supported = True
         self.client = h.client
         fmt = WAVEFORMATEX(3, 2, SR, SR * 8, 8, 32, 0)  # float32 stereo
@@ -238,3 +258,42 @@ class ProcessRecorder:
             self.client.Stop()
         except Exception:
             pass
+        self.cap = self.client = None  # let go right away, so it can be recorded again
+
+
+_recordings = {}  # pid -> (recording, {reader: waiting sound})
+_lock = threading.RLock()
+
+
+class ProcessRecorder:
+    """One reader of a program's sound. All readers of the same program share a
+    single recording, because Windows only allows one at a time."""
+
+    def __init__(self, pid):
+        self.pid = pid
+        with _lock:
+            if pid not in _recordings:
+                _recordings[pid] = (_Recording(pid), {})
+            _recordings[pid][1][self] = []
+
+    def read(self):
+        """Everything recorded since the last call, or None."""
+        with _lock:
+            rec, readers = _recordings[self.pid]
+            x = rec.read()
+            if x is not None:
+                for waiting in readers.values():
+                    waiting.append(x)
+                    if len(waiting) > 1000:  # a reader that stopped reading
+                        del waiting[:500]
+            mine = readers[self]
+            readers[self] = []
+        return np.concatenate(mine) if mine else None
+
+    def close(self):
+        with _lock:
+            rec, readers = _recordings.get(self.pid, (None, {}))
+            readers.pop(self, None)
+            if rec and not readers:
+                del _recordings[self.pid]
+                rec.close()
