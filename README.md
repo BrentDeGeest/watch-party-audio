@@ -33,6 +33,7 @@ Click **Check for updates** at the bottom of the panel, then **Install update**.
 ### Good to know
 
 - **Discord calls**: turn on *Discord mic* in the panel, then pick the input and output device it shows under Voice & Video in Discord. Everyone's mic goes into the call as one mic. Needs a virtual cable: the Steam Streaming Microphone that comes with Steam, or the free VB-CABLE.
+- **Phone remotes**: click the phone button on a card and scan the QR code to control that person's sound from a phone on the same Wi-Fi. Nothing to install on the phone. Off by default. While on, the app listens on port 8795 of your home network; each code only works for one person, and the panel itself stays reachable from the laptop only. Windows may ask once: allow private networks.
 - **Echo filter** (per mic): takes the room speakers' sound back out of that mic.
 - **Bluetooth mics**: a Bluetooth headset can't play good sound and use its mic at the same time. Using its mic switches it to phone-call quality. Use a wired or USB mic for talking. The panel warns you.
 - **Several Bluetooth headphones** share one Bluetooth chip. Two usually works; three or more can stutter. Connect the soundbar by cable (HDMI ARC or optical) to keep Bluetooth free, or use USB Bluetooth transmitters (each one shows up as its own device).
@@ -49,6 +50,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\Watch Party
 
 - `app/engine.py`: the audio engine (loopback capture, per-person mix, clock-drift correction, mic gate)
 - `app/echo.py`: the echo filter
+- `app/remote.py`, `app/ui/remote.html`: phone remotes; `app/qr.py`: QR codes
 - `app/callcheck.py`: notices when Discord's sound doesn't reach the app
 - `app/main.py`: local web server (127.0.0.1 only) and window
 - `app/ui/index.html`: the panel

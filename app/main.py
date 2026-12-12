@@ -4,6 +4,7 @@ The panel is a small local web page (only reachable from this laptop)
 opened in an Edge app window. Closing the window stops the app.
 """
 
+import copy
 import ctypes
 import json
 import os
@@ -25,10 +26,12 @@ import engine as eng  # noqa: E402
 import devvol  # noqa: E402  (after engine: import order matters for Windows COM)
 import appaudio  # noqa: E402
 import callcheck  # noqa: E402
+import remote  # noqa: E402
 import updater  # noqa: E402
 from version import APP_NAME, VERSION  # noqa: E402
 
 PORT = int(os.environ.get("WPA_PORT", "8790"))
+REMOTE_PORT = PORT + 5  # phone remotes, only while they're on
 URL = f"http://127.0.0.1:{PORT}/"
 DATA_DIR = os.path.join(os.environ.get("APPDATA") or HERE, "WatchPartyAudio")
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
@@ -65,6 +68,7 @@ def migrate(cfg):
         p.setdefault("apps", {})         # app key -> {"on", "vol"}, for this person
     cfg.setdefault("settings", {}).setdefault("ui_sounds", True)
     cfg["settings"].setdefault("keys_target", "room")  # volume keys: room speakers
+    cfg["settings"].setdefault("remotes", False)       # phone remotes on the home network
     cfg.setdefault("call", {"on": False, "people": "all"})  # everyone's mics as one mic for Discord
     cfg.setdefault("auto_route", True)
     cfg.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
@@ -90,6 +94,8 @@ class App:
         self.mic_muted = {}  # person id -> True when the mic is muted on the headset / in Windows
         self.callcheck = callcheck.CallCheck(self.engine)
         self.route_lock = threading.RLock()
+        self.cfg_lock = threading.RLock()
+        self.rev = int(time.time() * 1000)  # goes up with every change, so panel and phones notice each other's
         self.route = self.load_route()
         self.refresh_devices()
         self.config = self.load_config()
@@ -98,9 +104,14 @@ class App:
         self.route_error = None
         self.last_request = time.time()
         self.closing_at = None
+        self.remote = remote.Remote(self, REMOTE_PORT, DATA_DIR)
         self.fill_room()
         self.route_tick()
         self.apply()
+        self.remote.update(self.config["settings"].get("remotes"))
+
+    def person(self, pid):
+        return next((p for p in self.config.get("people", []) if p["id"] == pid), None)
 
     def refresh_devices(self):
         try:
@@ -206,6 +217,10 @@ class App:
     keys_armed = None
 
     def volume_keys(self):
+        with self.cfg_lock:
+            self._volume_keys()
+
+    def _volume_keys(self):
         target = self.config.get("settings", {}).get("keys_target")
         if not target or not self.auto_active():
             self.keys_armed = None
@@ -244,6 +259,7 @@ class App:
                 pass
             seq = (self.keys_event or {}).get("seq", 0) + 1
             self.keys_event = {"seq": seq, "id": p["id"], "volume": p["volume"], "mute": bool(p.get("mute"))}
+            self.rev += 1
             self.save_config()
             self.apply()
 
@@ -280,20 +296,50 @@ class App:
             json.dump(self.config, f, indent=2)
         os.replace(tmp, CONFIG_PATH)
 
-    def set_config(self, cfg):
-        """Returns True when the server filled something in that the panel should reload."""
-        self.config = migrate(cfg)
-        changed = self.fill_room()
-        self.save_config()
-        self.route_tick()
-        self.apply()
-        return changed
+    def patch(self, change):
+        """Apply small changes from the panel or a phone, so they never overwrite each other:
+        {"set": [[path, value], ...], "add": [person, ...], "remove": [id, ...], "order": [id, ...]}
+        A path is like ["settings", "duck"] or ["people", id, "volume"]."""
+        with self.cfg_lock:
+            cfg = copy.deepcopy(self.config)  # the sound threads keep reading the old one meanwhile
+            gone = set(change.get("remove") or [])
+            cfg["people"] = [p for p in cfg["people"] if p["id"] not in gone]
+            known = {p["id"] for p in cfg["people"]}
+            cfg["people"] += [p for p in change.get("add") or [] if p["id"] not in known]
+            order = {pid: i for i, pid in enumerate(change.get("order") or [])}
+            if order:
+                cfg["people"].sort(key=lambda p: order.get(p["id"], len(order)))
+            for path, value in change.get("set") or []:
+                path = [str(x) for x in path]
+                node = cfg
+                if path[0] == "people":
+                    node = next((p for p in cfg["people"] if p["id"] == path[1]), None)
+                    if node is None:
+                        continue  # someone just removed that person
+                    path = path[2:]
+                for key in path[:-1]:
+                    if not isinstance(node.get(key), dict):
+                        node[key] = {}
+                    node = node[key]
+                if value is None and path[-1] in ("apps", "hear_vol"):
+                    value = {}
+                node[path[-1]] = value
+            self.config = migrate(cfg)
+            self.fill_room()
+            self.rev += 1
+            self.save_config()
+            self.route_tick()
+            self.apply()
+            if gone:
+                self.remote.forget_removed({p["id"] for p in cfg["people"]})
+            self.remote.update(self.config["settings"].get("remotes"))
+            return self.rev
 
     def state(self):
         auto = self.auto_active()
         src = (self.config.get("source") or {}).get("id")
         v = self.virtual()
-        return {"app": APP_NAME, "version": VERSION, "config": self.config, "devices": self.devices,
+        return {"app": APP_NAME, "version": VERSION, "rev": self.rev, "remote": self.remote.status(), "config": self.config, "devices": self.devices,
                 "status": self.engine.status(),
                 "auto": {"active": auto, "virtual": v, "error": self.route_error},
                 "effective_source": self.effective().get("source"),
@@ -343,6 +389,8 @@ class Handler(BaseHTTPRequestHandler):
         APP.closing_at = None
         if self.path in ("/", "/index.html"):
             return self._file("index.html", "text/html; charset=utf-8")
+        if self.path == "/theme.css":
+            return self._file("theme.css", "text/css; charset=utf-8")
         if self.path == "/icon.ico":
             return self._file("icon.ico", "image/x-icon")
         if self.path == "/api/hello":
@@ -358,10 +406,13 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(n) or b"{}") if n else {}
         APP.last_request = time.time()
         try:
-            if self.path == "/api/config":
+            if self.path == "/api/patch":
                 APP.closing_at = None
-                changed = APP.set_config(body)
-                return self._send(200, {"ok": True, "config": APP.config if changed else None})
+                return self._send(200, {"ok": True, "rev": APP.patch(body)})
+            if self.path == "/api/remote":
+                if not APP.person(body.get("id")):
+                    return self._send(400, {"error": "Unknown person"})
+                return self._send(200, APP.remote.link(body["id"], bool(body.get("fresh"))))
             if self.path == "/api/new-person":
                 return self._send(200, new_person(len(APP.config.get("people", [])) + 1))
             if self.path == "/api/source-volume":

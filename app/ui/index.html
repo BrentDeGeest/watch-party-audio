@@ -4,26 +4,8 @@
 <meta charset="utf-8">
 <title>Watch Party Audio</title>
 <link rel="icon" href="/icon.ico">
+<link rel="stylesheet" href="/theme.css">
 <style>
-:root{--bg:#121417;--card:#1a1d21;--card2:#22262b;--card3:#2a2f35;--line:#2a2f36;--line2:#3a414a;--text:#d7dbe0;--muted:#8a929c;--dim:#5c636c;
-  --accent:#6fb5a6;--accent-bg:#1f3330;--accent-fg:#bfe3da;--warn:#d1a35a;--warn-bg:#33291b;--bad:#d27a7a;--bad-bg:#3a2323;
-  --spring:cubic-bezier(.3,1.35,.5,1);--r:16px;--r-sm:9px;--sw-on:#2d4c45;--knob:#e4e9ee;--toast:#262b31;--hover:#16191c;--talk-ring:#1f333088;
-  --av1:#1f3330;--av1f:#9fd8c9;--av2:#2a2540;--av2f:#c3bcef;--av3:#3a2c1e;--av3f:#e6c79c;--av4:#1e2b3a;--av4f:#a9c6e8;--av5:#382230;--av5f:#e3b2c9}
-[data-theme=pale]{--bg:#0a0d13;--card:#11161f;--card2:#18202c;--card3:#212b3a;--line:#222c3b;--line2:#34425a;--text:#e9eef5;--muted:#8d9ab0;--dim:#56627a;
-  --accent:#c9dced;--accent-bg:#1c2738;--accent-fg:#f1f7ff;--sw-on:#3a4d66;--knob:#f4f8fc;--toast:#18202c;--hover:#0e131b;--talk-ring:#c9dced33;--r:10px;--r-sm:6px;
-  --av1:#1c2738;--av1f:#dbe7f3;--av2:#232338;--av2f:#c9c6e6;--av3:#1a2a2e;--av3f:#bfe0e2;--av4:#2a2433;--av4f:#ddd0ea;--av5:#202a36;--av5f:#cfdcec}
-[data-theme=puff]{--bg:#26141f;--card:#36192b;--card2:#46223a;--card3:#562b48;--line:#5a2f4c;--line2:#7a3f66;--text:#ffeef6;--muted:#dba8c4;--dim:#a07090;
-  --accent:#ff9ccb;--accent-bg:#62294d;--accent-fg:#ffe3f0;--sw-on:#c8538e;--knob:#fff5fa;--toast:#46223a;--hover:#2e1826;--talk-ring:#ff9ccb44;--r:24px;--r-sm:16px;
-  --av1:#ff9ccb;--av1f:#5a1e40;--av2:#ffc4dd;--av2f:#6a2a4d;--av3:#ffb38a;--av3f:#6a3018;--av4:#c9a7ff;--av4f:#3d2470;--av5:#9fd8ff;--av5f:#163e5c}
-[data-theme=soda]{--bg:#0e1f1d;--card:#13302b;--card2:#1a3d37;--card3:#224b44;--line:#245048;--line2:#33695f;--text:#e6fff8;--muted:#96cbbd;--dim:#5f8f83;
-  --accent:#7ee8c8;--accent-bg:#1d4a40;--accent-fg:#dffff4;--sw-on:#2f8c74;--knob:#f2fffb;--toast:#1a3d37;--hover:#112824;--talk-ring:#7ee8c844;--r:22px;--r-sm:14px;
-  --av1:#7ee8c8;--av1f:#0f4436;--av2:#ffe08a;--av2f:#5e4410;--av3:#9fd3ff;--av3f:#12406a;--av4:#ffaecd;--av4f:#6b1f40;--av5:#c7b5ff;--av5f:#36246e}
-[data-theme=grape]{--bg:#151022;--card:#1f1733;--card2:#2a2043;--card3:#352a54;--line:#352a55;--line2:#4a3b75;--text:#f1ebff;--muted:#ad9fd6;--dim:#6f6299;
-  --accent:#b99cff;--accent-bg:#3a2a66;--accent-fg:#ece4ff;--sw-on:#6d4fc4;--knob:#faf7ff;--toast:#2a2043;--hover:#1a132b;--talk-ring:#b99cff44;--r:22px;--r-sm:14px;
-  --av1:#b99cff;--av1f:#2e1b66;--av2:#ff9ec7;--av2f:#651d40;--av3:#8fd6ff;--av3f:#123e66;--av4:#ffd48a;--av4f:#5e3f0c;--av5:#93e8c4;--av5f:#11493a}
-[data-theme=sunset]{--bg:#1f1513;--card:#2d1d19;--card2:#3a2620;--card3:#48302a;--line:#4a322b;--line2:#66463b;--text:#fff1ea;--muted:#d8ab98;--dim:#98705f;
-  --accent:#ffb07a;--accent-bg:#5a3322;--accent-fg:#ffe7d8;--sw-on:#c8693a;--knob:#fff8f3;--toast:#3a2620;--hover:#26191a;--talk-ring:#ffb07a44;--r:22px;--r-sm:14px;
-  --av1:#ffb07a;--av1f:#5e2a0e;--av2:#ff8fa3;--av2f:#621b2a;--av3:#ffd77a;--av3f:#5c400b;--av4:#c3a6ff;--av4f:#33206a;--av5:#8fd1ff;--av5f:#123d63}
 body::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:-1;opacity:0;transition:opacity .6s}
 [data-bubbles] body::before{opacity:1;background:
   radial-gradient(circle at 12% 88%,color-mix(in srgb,var(--accent) 10%,transparent) 0 60px,transparent 61px),
@@ -161,6 +143,17 @@ footer .grow{flex:1}
 .toast.out{animation:tout .3s ease-in forwards}
 @keyframes tin{from{opacity:0;transform:translateY(16px) scale(.95)}to{opacity:1;transform:none}}
 @keyframes tout{to{opacity:0;transform:translateY(10px) scale(.97)}}
+.phone{width:34px;height:34px;border-radius:50%;border:1px solid var(--line);background:none;color:var(--muted);cursor:pointer;display:flex;align-items:center;justify-content:center;flex:none;padding:0;
+  transition:color .2s,border-color .2s,background .2s,transform .12s var(--spring)}
+.phone:hover{color:var(--text);border-color:var(--line2)}
+.phone:active{transform:scale(.88)}
+.phone.on{color:var(--accent-fg);border-color:var(--accent);background:var(--accent-bg)}
+dialog{background:var(--card);color:var(--text);border:1px solid var(--line2);border-radius:var(--r);padding:22px;width:360px;max-width:92vw;animation:pop .3s var(--spring)}
+dialog::backdrop{background:#000a}
+#qrBody{display:flex;flex-direction:column;gap:14px;align-items:center;text-align:center}
+#qrBody h2{font-size:17px;font-weight:600;margin:0}
+.qr{background:#fff;border-radius:14px;padding:6px;width:236px;line-height:0}
+.qrlink{font-size:12px;color:var(--muted);word-break:break-all;user-select:all}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 </style>
 </head>
@@ -172,6 +165,7 @@ footer .grow{flex:1}
   <symbol id="i-tv" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M16 3l-4 4l-4 -4"/></symbol>
   <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2z"/><path d="M15 15a2 2 0 0 1 2 -2h1a2 2 0 0 1 2 2v3a2 2 0 0 1 -2 2h-1a2 2 0 0 1 -2 -2z"/><path d="M4 15v-3a8 8 0 0 1 16 0v3"/></symbol>
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
   <symbol id="i-plug" viewBox="0 0 24 24"><path d="M7 12l5 5l-1.5 1.5a3.536 3.536 0 1 1 -5 -5z"/><path d="M17 12l-5 -5l1.5 -1.5a3.536 3.536 0 1 1 5 5z"/><path d="M3 21l2.5 -2.5"/><path d="M18.5 5.5l2.5 -2.5"/></symbol>
@@ -192,6 +186,7 @@ footer .grow{flex:1}
   <div class="slider"><span class="lbl" title="How loud you must talk before your mic opens">Mic gate</span><input type="range" id="gate" min="-70" max="-20" step="1"><span id="gateOut"></span></div>
   <label class="swrow"><button class="sw" id="duck" aria-label="Lower movie while someone talks"></button>Lower movie while someone talks</label>
   <label class="swrow" title="Mic on/off blips, connect chimes: only in that person's own headphones, never the TV"><button class="sw" id="uiSounds" aria-label="Little sounds"></button>Little sounds in headphones</label>
+  <label class="swrow" title="Lets phones on your Wi-Fi control their own person's sound, with the QR code on each card"><button class="sw" id="remotes" aria-label="Phone remotes"></button>Phone remotes</label>
   <div class="row" title="Laptop volume keys, and headset wheels that act like them (like the HS80), change this volume"><span class="lbl">Volume keys control</span><select id="keysTarget"></select></div>
 </section>
 <footer>
@@ -199,6 +194,7 @@ footer .grow{flex:1}
   <button class="btn ghost" id="updCheck">Check for updates</button>
   <button class="btn hidden" id="updApply">Install update</button>
 </footer>
+<dialog id="qrDialog"><div id="qrBody"></div></dialog>
 <div id="toasts"></div>
 
 <script>
@@ -207,7 +203,7 @@ let cfg = null, devices = {speakers: [], mics: []}, status = {people: {}}, sig =
 // a name is being typed or a card is being dragged.
 let focusAt = 0, drag = null;
 document.addEventListener("focusin", () => { focusAt = Date.now(); });
-const busy = () => !!drag || (document.activeElement.matches("select, input.name") && Date.now() - focusAt < 8000);
+const busy = () => !!drag || sliding || (document.activeElement.matches("select, input.name") && Date.now() - focusAt < 8000);
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const icon = (n, cls = "i") => `<svg class="${cls}" aria-hidden="true"><use href="#i-${n}"/></svg>`;
@@ -224,16 +220,46 @@ function applyTheme(t) {
 applyTheme(localStorage.wpaTheme || "calm");
 const shortName = n => { const m = /\(([^)]+)\)\s*$/.exec(n || ""); return (m ? m[1] : n || "").replace(/^\d+\s*-\s*/, ""); };
 
-let micMuted = {}, callState = {};
-let auto = {active: false}, effSrc = null, apps = {}, appsOk = false, appsSig = "", keysSeq = null;
-let saveTimer = null;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    const r = await (await fetch("/api/config", {method: "POST", body: JSON.stringify(cfg)})).json();
-    if (r.config) { cfg = r.config; render(); updateLive(); }  // the app filled something in (room speakers)
-  }, 120);
+let micMuted = {}, callState = {}, remoteState = {};
+let auto = {active: false}, effSrc = null, apps = {}, appsOk = false, appsSig = "";
+// Saving: only what changed since the last save goes to the app, so a phone remote
+// changing something at the same time isn't overwritten. `rev` goes up with every change.
+let saveTimer = null, saving = false, base = null, rev = 0, sliding = false;
+const snapshot = () => { base = JSON.parse(JSON.stringify(cfg)); };
+const isObj = x => x && typeof x === "object" && !Array.isArray(x);
+const DEEP = new Set(["room", "settings", "call", "apps", "hear_vol"]);
+function diff(a, b, path, out) {  // a: what the app has, b: what the panel has now
+  for (const k of Object.keys(b)) {
+    if (k === "people" && !path.length) continue;
+    if (JSON.stringify(a[k]) === JSON.stringify(b[k])) continue;
+    const deep = isObj(b[k]) && isObj(a[k]) && (DEEP.has(k) || path[path.length - 1] === "apps");
+    if (deep) diff(a[k], b[k], [...path, k], out); else out.push([[...path, k], b[k]]);
+  }
 }
+function changes() {
+  const c = {set: []}, was = new Map(base.people.map(p => [p.id, p])), ids = cfg.people.map(p => p.id);
+  diff(base, cfg, [], c.set);
+  for (const p of cfg.people) if (was.has(p.id)) diff(was.get(p.id), p, ["people", p.id], c.set);
+  const add = cfg.people.filter(p => !was.has(p.id)), remove = [...was.keys()].filter(id => !ids.includes(id));
+  if (add.length) c.add = add;
+  if (remove.length) c.remove = remove;
+  if (add.length || remove.length || ids.join() !== [...was.keys()].join()) c.order = ids;
+  return c.set.length || c.order ? c : null;
+}
+async function flush() {
+  saveTimer = null;
+  if (saving) { save(); return; }
+  const c = changes(); if (!c) return;
+  saving = true; const before = base; snapshot();
+  try {
+    const r = await (await fetch("/api/patch", {method: "POST", body: JSON.stringify(c)})).json();
+    if (r.rev === rev + 1) rev = r.rev;  // otherwise something else changed too: the next poll picks it up
+  } catch (e) { base = before; }
+  saving = false;
+}
+function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 120); }
+addEventListener("pointerdown", e => { sliding = e.target.type === "range"; });
+for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { sliding = false; });
 // little sounds: played by the app into that person's own headphones
 const fx = (id, kind) => fetch("/api/fx", {method: "POST", body: JSON.stringify({id, kind})}).catch(() => {});
 
@@ -362,6 +388,7 @@ function card(p, idx) {
       <div class="who"><input class="name" data-k="name" value="${esc(p.name)}" aria-label="Name">
         <select class="devsel" data-k="output" title="Where ${esc(p.name)} hears it">${deviceOptions(devices.speakers, p.output, {none: "Pick headphones…", source: srcId})}</select></div>
       <button class="mic ${micCls}" data-k="mic_on" title="${micTitle}" aria-label="Mic">${icon(p.mic_on && p.mic ? "mic" : "micoff")}</button>
+      <button class="phone" data-k="phone" title="Use a phone as remote for ${esc(p.name)}" aria-label="Phone remote">${icon("phone")}</button>
       <button class="btn ghost" data-k="remove" title="Remove ${esc(p.name)}" aria-label="Remove" style="padding:6px">${icon("x")}</button>
     </div>
     <div class="vol" title="${esc(p.name)}'s volume">${icon("vol")}<input type="range" data-k="volume" min="0" max="150" step="1" value="${p.volume}"><span data-out="volume">${p.volume}%</span></div>
@@ -429,6 +456,7 @@ function render() {
   $("running").className = "btn pill " + (cfg.running ? "on" : "");
   $("duck").className = "sw " + (cfg.settings.duck ? "on" : "");
   $("uiSounds").className = "sw " + (cfg.settings.ui_sounds !== false ? "on" : "");
+  $("remotes").className = "sw " + (cfg.settings.remotes ? "on" : "");
   $("voiceVol").value = cfg.settings.voice_volume; $("voiceVolOut").textContent = cfg.settings.voice_volume + "%";
   $("gate").value = cfg.settings.gate_db; $("gateOut").textContent = cfg.settings.gate_db + " dB";
   const kt = cfg.settings.keys_target ?? "room";
@@ -536,6 +564,7 @@ document.addEventListener("click", e => {
   const c = b.closest(".card"), k = b.dataset.k;
   if (!c || !k || k === "grip") return;
   const p = person(c.dataset.id);
+  if (k === "phone") { showQr(p.id); return; }
   if (k === "remove") {
     c.style.transition = "opacity .2s, transform .2s"; c.style.opacity = "0"; c.style.transform = "scale(.95)";
     setTimeout(() => { cfg.people = cfg.people.filter(x => x !== p); save(); render(); updateLive(); }, 200);
@@ -647,6 +676,51 @@ $("keysTarget").onchange = e => { cfg.settings.keys_target = e.target.value; sav
 $("autoRoute").onclick = () => { cfg.auto_route = !cfg.auto_route; save(); render(); toast(cfg.auto_route ? "Automatic routing on" : "Automatic routing off", "", "plug"); };
 $("running").onclick = () => { cfg.running = !cfg.running; save(); render(); toast(cfg.running ? "Running" : "Stopped: nobody hears anything", cfg.running ? "" : "warn", cfg.running ? "head" : "alert"); };
 $("duck").onclick = () => { cfg.settings.duck = !cfg.settings.duck; save(); render(); };
+$("remotes").onclick = () => setRemotes(!cfg.settings.remotes);
+function setRemotes(on) {
+  cfg.settings.remotes = on; save(); render(); updateLive();
+  toast(on ? "Phone remotes on" : "Phone remotes off", "", "phone");
+}
+// --- phone remote: the QR code window ------------------------------------------
+let qrFor = null, qrPick = 0;
+async function showQr(id, fresh) {
+  const p = person(id), d = $("qrDialog"); qrFor = id;
+  if (!d.open) { d.showModal(); document.activeElement.blur(); }
+  if (!cfg.settings.remotes) {
+    $("qrBody").innerHTML = `<h2>Phone remote for ${esc(p.name)}</h2>
+      <div>Control ${esc(p.name)}'s volume, mute, mic and what they listen to from a phone. Nothing to install.</div>
+      <div class="note info" style="text-align:left">This lets phones on your Wi-Fi reach this app. Each code only works for one person. Windows may ask for permission once: tick private networks and click Allow.</div>
+      <div class="row"><button class="btn" data-qr="close">Not now</button><button class="btn on" data-qr="on">Turn on</button></div>`;
+    return;
+  }
+  const r = await (await fetch("/api/remote", {method: "POST", body: JSON.stringify({id, fresh})})).json();
+  if (qrFor !== id) return;
+  if (!r.ok || r.error) {
+    $("qrBody").innerHTML = `<h2>Phone remote for ${esc(p.name)}</h2><div class="note warn">${esc(r.error)}</div><button class="btn" data-qr="close">Close</button>`;
+    return;
+  }
+  qrPick %= r.links.length;
+  const l = r.links[qrPick];
+  $("qrBody").innerHTML = `<h2>Phone remote for ${esc(p.name)}</h2>
+    <div class="qr" role="img" aria-label="QR code">${l.qr}</div>
+    <div>Scan with the phone's camera</div>
+    <div class="status" id="qrStatus"></div>
+    <div class="qrlink">${esc(l.url)}</div>
+    <div class="status">Doesn't open? Use the same Wi-Fi as this laptop (not a guest network), and allow the app if Windows asks.</div>
+    <div class="row" style="flex-wrap:wrap;justify-content:center">${r.links.length > 1 ? `<button class="btn" data-qr="next">Try another address</button>` : ""}
+      <button class="btn" data-qr="fresh" title="The old code and the phone using it stop working">Make a new code</button><button class="btn on" data-qr="close">Done</button></div>`;
+  updateLive();
+}
+$("qrDialog").addEventListener("close", () => { qrFor = null; });
+$("qrDialog").addEventListener("click", async e => {
+  if (e.target === $("qrDialog")) { $("qrDialog").close(); return; }
+  const b = e.target.closest("[data-qr]"); if (!b) return;
+  const id = qrFor, a = b.dataset.qr;
+  if (a === "close") $("qrDialog").close();
+  if (a === "on") { setRemotes(true); clearTimeout(saveTimer); await flush(); showQr(id); }
+  if (a === "next") { qrPick++; showQr(id); }
+  if (a === "fresh") { await showQr(id, true); toast("New code made. The old one stopped working", "", "phone"); }
+});
 $("uiSounds").onclick = () => { cfg.settings.ui_sounds = cfg.settings.ui_sounds === false; save(); render(); };
 document.querySelectorAll(".swrow").forEach(l => l.addEventListener("click", e => { if (e.target === l) l.querySelector(".sw").click(); }));
 $("voiceVol").oninput = e => { cfg.settings.voice_volume = +e.target.value; $("voiceVolOut").textContent = e.target.value + "%"; save(); };
@@ -688,6 +762,7 @@ function updateLive() {
     const micPct = s.mic_db == null ? 0 : Math.max(0, Math.min(1, (s.mic_db + 70) / 60));
     q("mic_level").style.width = Math.round(micPct * 100) + "%";
     c.classList.toggle("talking", !!s.talking && !!p.mic_on);
+    q("phone").classList.toggle("on", (remoteState.phones || []).includes(p.id));
     q("test").textContent = s.testing ? "Testing… talk now" : "Test mic";
     q("test").classList.toggle("on", !!s.testing);
     let txt = "", cls = "";
@@ -703,12 +778,14 @@ function updateLive() {
     q("status").textContent = txt;
   }
   updateCall();
+  const qs = $("qrStatus");
+  if (qs && qrFor) { const on = (remoteState.phones || []).includes(qrFor); qs.textContent = on ? "Phone connected" : "Waiting for a phone…"; qs.style.color = on ? "var(--accent)" : ""; }
 }
 
 async function poll() {
   try {
     const st = await (await fetch("/api/state")).json();
-    status = st.status; micMuted = st.mic_muted || {}; callState = st.callcheck || {};
+    status = st.status; micMuted = st.mic_muted || {}; callState = st.callcheck || {}; remoteState = st.remote || {};
     $("ver").textContent = "Version " + st.version;
     const wasActive = auto.active;
     auto = st.auto || {active: false}; effSrc = st.effective_source;
@@ -717,14 +794,11 @@ async function poll() {
     const aSig = JSON.stringify(Object.keys(apps)) + appsOk;
     if (cfg && aSig !== appsSig) devicesChanged = true;
     appsSig = aSig;
-    const ke = st.keys_event;  // volume keys / HS80 wheel changed someone's volume
-    if (cfg && ke && keysSeq !== null && ke.seq !== keysSeq) {
-      const t = ke.id === "room" ? cfg.room : person(ke.id);
-      if (t) { t.volume = ke.volume; t.mute = ke.mute; devicesChanged = true; }
+    if (cfg && st.rev > rev && !saveTimer && !saving && !busy()) {  // a phone or the volume keys changed something
+      cfg = st.config; rev = st.rev; snapshot(); devicesChanged = true;
     }
-    keysSeq = ke ? ke.seq : 0;
     const newSig = JSON.stringify(st.devices);
-    if (!cfg) { cfg = st.config; devices = st.devices; sig = newSig; if (cfg.settings.theme) applyTheme(cfg.settings.theme); render(); }
+    if (!cfg) { cfg = st.config; rev = st.rev; snapshot(); devices = st.devices; sig = newSig; if (cfg.settings.theme) applyTheme(cfg.settings.theme); render(); }
     else if (newSig !== sig) { devices = st.devices; sig = newSig; devicesChanged = true; }
     if (devicesChanged && !busy()) { devicesChanged = false; render(); }
     srcVol = st.source_volume || {};

@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Watch Party">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#121417">
+<title>Watch Party</title>
+<link rel="stylesheet" href="/theme.css">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html{background:var(--bg);transition:background .4s}
+body{margin:0 auto;max-width:520px;color:var(--text);font:16px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;
+  padding:calc(14px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:14px;-webkit-user-select:none;user-select:none}
+button,input{font:inherit;color:inherit}
+svg.i{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+header{display:flex;align-items:center;gap:12px;padding:4px 2px}
+.av{width:46px;height:46px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:600;font-size:19px;border:2px solid transparent;transition:border-color .15s}
+.av.talk{border-color:var(--accent)}
+h1{font-size:20px;font-weight:600;margin:0}
+.sub{font-size:13px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sub.bad{color:var(--warn)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+.t{font-size:13px;color:var(--muted);margin-bottom:6px;display:flex;justify-content:space-between}
+.t b{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:40px;margin:0;background:transparent;--p:50%;touch-action:pan-y}
+input[type=range]:focus{outline:none}
+input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(to right,var(--accent) var(--p),var(--card3) var(--p))}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:26px;height:26px;border-radius:50%;background:var(--knob);margin-top:-9px;border:none;box-shadow:0 2px 6px #0008}
+input[type=range]::-moz-range-track{height:8px;border-radius:4px;background:var(--card3)}
+input[type=range]::-moz-range-progress{height:8px;border-radius:4px;background:var(--accent)}
+input[type=range]::-moz-range-thumb{width:26px;height:26px;border-radius:50%;background:var(--knob);border:none}
+.off input[type=range]{opacity:.4}
+.meter{height:8px;border-radius:4px;background:var(--card2);overflow:hidden;margin-top:4px}
+.meter i{display:block;height:100%;width:0;background:var(--accent);border-radius:4px;transition:width .18s linear}
+.big{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.big button{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:14px 4px 11px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:14px;color:var(--muted);
+  transition:background .2s,border-color .2s,color .2s,transform .12s var(--spring)}
+button:active{transform:scale(.95)}
+.big .on{background:var(--accent-bg);border-color:var(--accent);color:var(--accent-fg)}
+.big .red{background:var(--bad-bg);border-color:var(--bad);color:#f0c4c4}
+.row{display:grid;grid-template-columns:46px 1fr;gap:0 12px;align-items:center;padding:9px 0}
+.row+.row{border-top:1px solid var(--line)}
+.row .n{display:flex;justify-content:space-between;font-size:15px}
+.row .n span:last-child{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.row.child{padding-left:14px}
+.row.talk .n span:first-child{color:var(--accent)}
+.sw{width:46px;height:27px;border-radius:14px;background:var(--card3);border:none;position:relative;padding:0;transition:background .25s}
+.sw::after{content:"";position:absolute;top:4px;left:4px;width:19px;height:19px;border-radius:50%;background:var(--muted);transition:left .25s var(--spring),background .25s}
+.sw.on{background:var(--sw-on)}.sw.on::after{left:23px;background:var(--accent-fg)}
+.seg{display:flex;background:var(--card2);border-radius:20px;padding:3px}
+.seg button{flex:1;border:none;background:none;border-radius:17px;padding:8px 0;font-size:14px;color:var(--muted)}
+.seg button.on{background:var(--accent-bg);color:var(--accent-fg)}
+.note{background:var(--warn-bg);color:#e8c890;border-radius:var(--r-sm);padding:10px 14px;font-size:14px}
+.themes{display:flex;gap:12px;justify-content:center;padding:4px}
+.themes button{width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:0}
+.themes .on{border-color:var(--text)}
+.hidden{display:none!important}
+.gone main{opacity:.35;pointer-events:none}
+main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-mic" viewBox="0 0 24 24"><path d="M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -6 0z"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M8 21h8"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-micoff" viewBox="0 0 24 24"><path d="M3 3l18 18"/><path d="M9 5a3 3 0 0 1 6 0v5a3 3 0 0 1 -.13 .874m-2 2a3 3 0 0 1 -3.87 -2.872v-1"/><path d="M5 10a7 7 0 0 0 10.846 5.85m2 -2a6.967 6.967 0 0 0 1.152 -3.85"/><path d="M8 21h8"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M17.7 5a9 9 0 0 1 0 14"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/><path d="M16 10l4 4m0 -4l-4 4"/></symbol>
+  <symbol id="i-talk" viewBox="0 0 24 24"><path d="M3 20l1.3 -3.9a9 8 0 1 1 3.4 2.9l-4.7 1"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></symbol>
+</svg>
+<header><div class="av" id="av"></div><div style="flex:1;min-width:0"><h1 id="name">Connecting…</h1><div class="sub" id="sub"></div></div></header>
+<div class="note hidden" id="note"></div>
+<main id="main" class="hidden"></main>
+<div class="themes" id="themes"></div>
+<script>
+const $ = id => document.getElementById(id), api = location.pathname.replace(/\/$/, "");
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const THEMES = [["calm", "#6fb5a6"], ["pale", "#c9dced"], ["puff", "#ff9ccb"], ["soda", "#7ee8c8"], ["grape", "#b99cff"], ["sunset", "#ffb07a"]];
+let st = null, sig = "", touched = {}, queue = new Map(), sending = false, gone = false;
+let myTheme = null; try { myTheme = localStorage.wpaTheme; } catch (e) {}
+
+function theme(t) {
+  document.documentElement.dataset.theme = t;
+  document.querySelectorAll("#themes button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  document.querySelector("meta[name=theme-color]").content = getComputedStyle(document.documentElement).getPropertyValue("--bg").trim();
+}
+$("themes").innerHTML = THEMES.map(([t, c]) => `<button data-t="${t}" style="background:${c}" aria-label="${t} theme"></button>`).join("");
+$("themes").onclick = e => { const t = e.target.dataset.t; if (t) { myTheme = t; try { localStorage.wpaTheme = t; } catch (x) {} theme(t); } };
+
+// one change at a time; while a slider moves only its newest value is sent
+function send(k, v, id) {
+  const key = k + "|" + (id ?? "");
+  touched[key] = Date.now();
+  queue.set(key, {k, v, id});
+  pump();
+}
+async function pump() {
+  if (sending || !queue.size) return;
+  sending = true;
+  const [key, c] = queue.entries().next().value; queue.delete(key);
+  try {
+    const r = await fetch(api + "/set", {method: "POST", body: JSON.stringify(c)});
+    if (!r.ok) touched[key] = 0;
+  } catch (e) { touched[key] = 0; }
+  sending = false;
+  setTimeout(pump, 30);
+}
+const fresh = (k, id) => Date.now() - (touched[k + "|" + (id ?? "")] || 0) < 1200;  // just changed here: don't jump back
+
+const row = (kOn, kVol, id, name, child) => `<div class="row ${child ? "child" : ""}" data-row="${kOn}|${esc(id ?? "")}">
+  <button class="sw" data-sw="${kOn}" data-id="${esc(id ?? "")}" aria-label="Hear ${esc(name)}"></button>
+  <div><div class="n"><span>${esc(name)}</span><span data-o></span></div><input type="range" min="0" max="150" data-r="${kVol}" data-id="${esc(id ?? "")}" aria-label="${esc(name)} volume"></div></div>`;
+
+function build() {
+  $("main").innerHTML = `
+  <div class="card"><div class="t"><span>My volume</span><b id="volOut"></b></div><input type="range" min="0" max="150" data-r="volume" aria-label="My volume"><div class="meter"><i id="level"></i></div></div>
+  <div class="big"><button id="mute"></button><button id="mic"></button><button id="boost"></button></div>
+  <div class="card"><div class="t"><span>Listen to</span></div>${row("hear_media", "media_vol", null, "Everything on the laptop")}${st.apps.map(a => row("app_on", "app_vol", a.key, a.name, true)).join("")}${st.people.map(p => row("hear_on", "hear_vol", p.id, p.name)).join("")}</div>
+  ${st.has_mic ? `<div class="card"><div class="t"><span>My mic's volume</span><b id="micOut"></b></div><input type="range" min="0" max="200" data-r="mic_vol" aria-label="My mic volume"><div class="meter"><i id="micLevel"></i></div>
+    <div class="t" style="margin:16px 0 8px"><span>Echo filter</span></div><div class="seg" id="echo">${["off", "light", "strong"].map(v => `<button data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}</div></div>` : ""}
+  <div class="card"><div class="t"><span>Delay, if the sound is ahead of the picture</span><b id="delayOut"></b></div><input type="range" min="0" max="600" step="10" data-r="delay" aria-label="Delay"></div>`;
+  $("main").classList.remove("hidden");
+}
+function setRange(el, v) { el.value = v; el.style.setProperty("--p", (v - el.min) / (el.max - el.min) * 100 + "%"); }
+const isOn = (k, id) => k === "hear_media" ? st.me.hear_media !== false : k === "app_on" ? st.apps.find(a => a.key === id).on : st.people.find(p => p.id === id).on;
+const volOf = (k, id) => k === "app_vol" ? st.apps.find(a => a.key === id).vol : k === "hear_vol" ? st.people.find(p => p.id === id).vol : st.me[k];
+function big(id, ic, text, cls) { const h = icon(ic) + text; if ($(id).dataset.h !== h) { $(id).innerHTML = h; $(id).dataset.h = h; } $(id).className = cls; }
+
+function paint() {
+  const m = st.me;
+  for (const el of document.querySelectorAll("input[data-r]")) {
+    const k = el.dataset.r, id = el.dataset.id || undefined;
+    if (!fresh(k, id)) setRange(el, volOf(k, id));
+  }
+  for (const b of document.querySelectorAll("[data-sw]")) {
+    const k = b.dataset.sw, id = b.dataset.id || undefined, r = b.closest(".row");
+    if (!fresh(k, id)) b.classList.toggle("on", isOn(k, id));
+    const on = b.classList.contains("on");
+    r.classList.toggle("off", !on);
+    r.querySelector("[data-o]").textContent = on ? r.querySelector("input").value + "%" : "off";
+    if (k === "hear_on") r.classList.toggle("talk", st.people.find(p => p.id === id).talking);
+  }
+  const val = k => document.querySelector(`input[data-r="${k}"]`).value;
+  $("volOut").textContent = val("volume") + "%"; $("delayOut").textContent = val("delay") + " ms";
+  big("mute", m.mute ? "mute" : "vol", m.mute ? "Muted" : "Mute", m.mute ? "red" : "");
+  big("mic", m.mic_on && st.has_mic ? "mic" : "micoff", !st.has_mic ? "No mic" : m.mic_on ? "Mic on" : "Mic off", m.mic_on && st.has_mic ? "on" : "");
+  big("boost", "talk", "Voice boost", m.boost ? "on" : "");
+  $("level").style.width = Math.min(1, st.level) * 100 + "%";
+  if (st.has_mic) {
+    $("micOut").textContent = val("mic_vol") + "%";
+    $("micLevel").style.width = Math.max(0, Math.min(1, ((st.mic_db ?? -70) + 70) / 60)) * 100 + "%";
+    $("echo").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === m.echo));
+  }
+}
+
+function head() {
+  $("name").textContent = st.name; document.title = st.name + " · Watch Party";
+  const n = st.index % 5 + 1;
+  $("av").textContent = (st.name || "?").trim().charAt(0).toUpperCase();
+  $("av").style.cssText = `background:var(--av${n});color:var(--av${n}f)`;
+  $("av").classList.toggle("talk", st.talking && st.me.mic_on);
+  const dev = /\(([^)]+)\)\s*$/.exec(st.device || "");
+  $("sub").textContent = !st.running ? "The app is stopped" : !st.device ? "No headphones picked on the laptop" : st.ok ? (dev ? dev[1] : st.device) : "Headphones not connected";
+  $("sub").className = "sub" + (st.running && st.ok ? "" : " bad");
+  const warn = st.me.mic_on && st.mic_muted ? "Your mic is muted on the headset itself. Flip the mic arm down or press its mute button." : "";
+  $("note").textContent = warn; $("note").classList.toggle("hidden", !warn);
+}
+
+document.addEventListener("input", e => {
+  const el = e.target, k = el.dataset.r; if (!k) return;
+  setRange(el, el.value); send(k, +el.value, el.dataset.id || undefined); paint();
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b || !st) return;
+  const toggle = k => { st.me[k] = !st.me[k]; send(k, st.me[k]); paint(); };
+  if (navigator.vibrate) navigator.vibrate(8);
+  if (b.id === "mute" || b.id === "boost") toggle(b.id);
+  if (b.id === "mic") { if (st.has_mic) toggle("mic_on"); }
+  if (b.dataset.sw) { b.classList.toggle("on"); send(b.dataset.sw, b.classList.contains("on"), b.dataset.id || undefined); paint(); }
+  if (b.dataset.v) { st.me.echo = b.dataset.v; send("echo", b.dataset.v); paint(); }
+});
+
+async function poll() {
+  let wait = document.hidden ? 1500 : 250;
+  try {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 4000);
+    const r = await fetch(api + "/state", {signal: c.signal}); clearTimeout(t);
+    if (r.status === 404) { location.reload(); return; }  // a new code was made for this person
+    const n = await r.json();
+    if (st) for (const k of ["mute", "mic_on", "boost", "echo"]) if (fresh(k)) n.me[k] = st.me[k];
+    st = n; document.body.classList.remove("gone");
+    if (!myTheme) theme(st.theme || "calm");
+    const s = JSON.stringify([st.apps.map(a => a.key + a.name), st.people.map(p => p.id + p.name), st.has_mic]);
+    if (s !== sig && !Object.values(touched).some(t => Date.now() - t < 1200)) { sig = s; build(); }
+    head();
+    const known = new Set([...st.apps.map(a => a.key), ...st.people.map(p => p.id)]);  // someone left: rebuild before painting
+    if ([...document.querySelectorAll("[data-sw][data-id]")].some(b => b.dataset.id && !known.has(b.dataset.id))) { sig = s; build(); }
+    paint();
+  } catch (e) {
+    document.body.classList.add("gone");
+    if (!st) $("name").textContent = "Watch Party";
+    $("sub").textContent = "Can't reach the laptop. Is the app open, and are you on the same Wi-Fi?"; $("sub").className = "sub bad"; $("sub").style.whiteSpace = "normal";
+    wait = 1500;
+  }
+  if (!document.body.classList.contains("gone")) $("sub").style.whiteSpace = "";
+  setTimeout(poll, wait);
+}
+theme(myTheme || "calm");
+poll();
+</script>
+</body>
+</html>
