@@ -4,6 +4,7 @@ The panel is a small local web page (only reachable from this laptop)
 opened in an Edge app window. Closing the window stops the app.
 """
 
+import ctypes
 import json
 import os
 import shutil
@@ -416,7 +417,39 @@ def shutdown():
         os._exit(0)
 
 
-def open_window():
+def panel_windows():
+    """Panel windows that are already open (left over after an update, or a second start). Only Edge/Chrome app windows with exactly our title."""
+    user32 = ctypes.windll.user32
+    proto = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    found = []
+
+    def check(hwnd, _):
+        title, cls = ctypes.create_unicode_buffer(200), ctypes.create_unicode_buffer(100)
+        user32.GetWindowTextW(ctypes.c_void_p(hwnd), title, 200)
+        user32.GetClassNameW(ctypes.c_void_p(hwnd), cls, 100)
+        if title.value == APP_NAME and cls.value == "Chrome_WidgetWin_1" and user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+            found.append(hwnd)
+        return True
+
+    try:
+        user32.EnumWindows(proto(check), None)
+    except Exception as e:
+        log("couldn't look for open windows:", e)
+    return found
+
+
+def open_window(running=False):
+    """Shows the panel, and keeps it to one window."""
+    user32 = ctypes.windll.user32
+    old = panel_windows()
+    if old and running:  # the app is already open: bring its window to the front
+        user32.ShowWindow(ctypes.c_void_p(old[0]), 9)
+        user32.SetForegroundWindow(ctypes.c_void_p(old[0]))
+        return
+    for hwnd in old:  # the window of the version that just stopped
+        user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, None, None)  # WM_CLOSE, like clicking the X
+    if old:
+        time.sleep(0.5)
     edge = None
     for p in (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
               r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"):
@@ -438,7 +471,7 @@ def already_running():
 
 
 def background():
-    last_dev = 0
+    last_dev, started = 0, time.time()
     APP.check_update()
     while True:
         time.sleep(1)
@@ -454,14 +487,15 @@ def background():
         APP.volume_keys()
         APP.engine.expire_tests()
         # window closed (and not just reloaded): stop
-        if APP.closing_at and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:
+        # (not right after starting: that's the old version's window closing)
+        if APP.closing_at and now - started > 20 and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:
             shutdown()
 
 
 def main():
     global APP, SERVER
     if already_running():
-        open_window()
+        open_window(running=True)
         return
     log(f"{APP_NAME} {VERSION} starting")
     APP = App()
