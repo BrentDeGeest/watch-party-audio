@@ -20,6 +20,7 @@ import warnings
 
 import numpy as np
 import soundcard as sc
+import soundfix  # noqa: F401  (repairs soundcard)
 from soundcard.mediafoundation import _ffi
 from scipy import signal
 
@@ -523,6 +524,7 @@ class OutputThread(Worker):
         self.base_ms = 30.0      # safety buffer: small, grows by itself if the device stutters
         self.voice_ms = 30.0     # same for voices: what's waiting before someone's sentence starts playing
         self.voice_gaps = []
+        self.calm_since = time.time()  # last hiccup: a grown reserve shrinks again after a quiet minute
         self.underruns = []
         self.fill = None
         self.opened_at = time.time()
@@ -604,6 +606,7 @@ class OutputThread(Worker):
         raw, got = self.media.read(need)
         if got < need and time.time() - self.opened_at > 3:  # ignore start-up hiccups
             now = time.time()
+            self.calm_since = now
             self.underruns = [t for t in self.underruns if now - t < 20] + [now]
             if len(self.underruns) >= 2 and self.base_ms < 160:
                 self.base_ms += 10
@@ -634,6 +637,7 @@ class OutputThread(Worker):
                 mic = self.engine.mics.get(mic_pid)
                 if mic and mic.talking:  # ran dry in the middle of a sentence, not at its end
                     now = time.time()
+                    self.calm_since = now
                     self.voice_gaps = [t for t in self.voice_gaps if now - t < 20] + [now]
                     if len(self.voice_gaps) >= 2 and self.voice_ms < 80:
                         self.voice_ms += 10
@@ -660,6 +664,10 @@ class OutputThread(Worker):
     def _next_block(self):
         p = self.person()
         st = self.engine.settings()
+        if time.time() - self.calm_since > 60:
+            self.base_ms = max(30.0, self.base_ms - 10)
+            self.voice_ms = max(30.0, self.voice_ms - 10)
+            self.calm_since = time.time()
         media = self._take_media(float(p.get("delay", 0)))  # always read, so timing stays right
         if not p.get("hear_media", True):
             media = np.zeros_like(media)
