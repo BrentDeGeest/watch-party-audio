@@ -20,6 +20,7 @@ import warnings
 
 import numpy as np
 import soundcard as sc
+from soundcard.mediafoundation import _ffi
 from scipy import signal
 
 import appaudio
@@ -488,6 +489,23 @@ def wants_app_mix(p, keys):
     return False
 
 
+def play_block(player, block):
+    """player.play(), without the bug in soundcard: that one hands over ALL the free room in
+    the device's buffer, even when the block is shorter, so the rest plays as a gap. Devices
+    that ask for 20 ms at a time (HS80) got a 10 ms hole every time and sounded robotic."""
+    data = np.ascontiguousarray(block, dtype=np.float32)
+    while len(data):
+        n = min(player._render_available_frames(), len(data))
+        if n <= 0:
+            time.sleep(0.001)
+            continue
+        raw = data[:n].tobytes()
+        buf = player._render_buffer(n)
+        _ffi.memmove(buf[0], raw, len(raw))
+        player._render_release(n)
+        data = data[n:]
+
+
 class OutputThread(Worker):
     """Plays the mix for one person on their device."""
 
@@ -502,7 +520,9 @@ class OutputThread(Worker):
         self.voices_lock = threading.Lock()
         self.primed = {}
         self.level = 0.0
-        self.base_ms = 15.0      # safety buffer: as small as possible, grows by itself if the device stutters
+        self.base_ms = 30.0      # safety buffer: small, grows by itself if the device stutters
+        self.voice_ms = 30.0     # same for voices: what's waiting before someone's sentence starts playing
+        self.voice_gaps = []
         self.underruns = []
         self.fill = None
         self.opened_at = time.time()
@@ -558,7 +578,7 @@ class OutputThread(Worker):
                         block = self._next_block()
                         if self.pid == "room":
                             self.engine.echo_reference(block, "room")
-                        player.play(block)
+                        play_block(player, block)
             except Exception as e:
                 self.status = f"error: {e}"
                 self.was_ok = False
@@ -584,8 +604,8 @@ class OutputThread(Worker):
         raw, got = self.media.read(need)
         if got < need and time.time() - self.opened_at > 3:  # ignore start-up hiccups
             now = time.time()
-            self.underruns = [t for t in self.underruns if now - t < 10] + [now]
-            if len(self.underruns) >= 3 and self.base_ms < 160:
+            self.underruns = [t for t in self.underruns if now - t < 20] + [now]
+            if len(self.underruns) >= 2 and self.base_ms < 160:
                 self.base_ms += 10
                 self.underruns = []
         if need == BLOCK:
@@ -604,13 +624,20 @@ class OutputThread(Worker):
                 ring.drop(avail - int(0.04 * SR))
                 avail = ring.available()
             if not self.primed.get(mic_pid):
-                if avail >= 2 * BLOCK:
+                if avail >= self.voice_ms / 1000 * SR:
                     self.primed[mic_pid] = True
                 else:
                     continue
             d, got = ring.read(BLOCK)
             if got < BLOCK:
                 self.primed[mic_pid] = False
+                mic = self.engine.mics.get(mic_pid)
+                if mic and mic.talking:  # ran dry in the middle of a sentence, not at its end
+                    now = time.time()
+                    self.voice_gaps = [t for t in self.voice_gaps if now - t < 20] + [now]
+                    if len(self.voice_gaps) >= 2 and self.voice_ms < 80:
+                        self.voice_ms += 10
+                        self.voice_gaps = []
             mix += d * (float((self.person().get("hear_vol") or {}).get(mic_pid, 100)) / 100) ** 2
         return mix
 

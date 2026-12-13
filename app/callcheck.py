@@ -21,8 +21,13 @@ STEP = 6          # compare at 8 kHz: plenty for this, and cheap
 LOUD = 0.003      # Discord must really be making sound before we judge
 
 
-def discord_pid():
+def discord_pid(known=None):
     """The main Discord process (the others are its children)."""
+    try:  # still the same one? Going through every program is slow
+        if known and psutil.Process(known).name().lower().startswith("discord"):
+            return known
+    except psutil.Error:
+        pass
     for p in psutil.process_iter(["name"]):
         try:
             if (p.info["name"] or "").lower() in ("discord.exe", "discordptb.exe", "discordcanary.exe"):
@@ -87,7 +92,7 @@ class CallCheck(threading.Thread):
     def run(self):
         while True:
             try:
-                pid = discord_pid()
+                pid = discord_pid(self._pid)
                 self.running = pid is not None
                 src = self.engine.source
                 if pid is None or src is None or src.status != "ok" or not appaudio.supported():

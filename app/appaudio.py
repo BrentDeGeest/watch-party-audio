@@ -74,12 +74,26 @@ def main_process(proc):
         return proc.pid
 
 
+_known = {}  # pid -> (key, exe, main process), or None for programs we don't list
+
+
+def _identify(pid):
+    """Looking a program up is slow and holds up the sound for a moment, so do it once."""
+    if pid not in _known:
+        proc = psutil.Process(pid)
+        exe = proc.name()
+        key = app_key(exe)
+        skip = key in HIDDEN or _is_watch_party(proc)
+        _known[pid] = None if skip else (key, exe, main_process(proc))
+    return _known[pid]
+
+
 def list_apps(dev_id):
     """Programs with a sound session on this device: {key: {"name", "pids", "active"}}.
     "pids" are main processes: normally one per program."""
     if AudioUtilities is None or not dev_id:
         return {}
-    apps = {}
+    apps, seen = {}, set()
     try:
         dev = AudioUtilities.GetDeviceEnumerator().GetDevice(dev_id)
         mgr = dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
@@ -90,19 +104,21 @@ def list_apps(dev_id):
             state = c.GetState()  # 0 inactive, 1 playing, 2 expired
             if not pid or state == 2 or pid == os.getpid():
                 continue
+            seen.add(pid)
             try:
-                proc = psutil.Process(pid)
-                exe = proc.name()
+                known = _identify(pid)
             except Exception:
                 continue
-            key = app_key(exe)
-            if key in HIDDEN or _is_watch_party(proc):
+            if known is None:
                 continue
+            key, exe, main = known
             a = apps.setdefault(key, {"name": app_name(key, c.GetDisplayName() or ""), "pids": [], "active": False})
-            main = main_process(proc)
             if main not in a["pids"]:
                 a["pids"].append(main)
             a["active"] = a["active"] or state == 1
+        for pid in list(_known):  # closed: Windows may give its number to another program
+            if pid not in seen:
+                _known.pop(pid, None)
     except Exception:
         return {}
     return apps
