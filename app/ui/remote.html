@@ -63,6 +63,14 @@ button:active{transform:scale(.95)}
 .power.red{background:var(--off-bg);border-color:var(--off);color:var(--off-fg)}
 .z #main,.z .av{filter:grayscale(1);opacity:.35}
 .row.away{filter:grayscale(1);opacity:.4;pointer-events:none}
+.use{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.use button{background:var(--card2);border:1px solid var(--line);border-radius:var(--r-sm);padding:12px 8px;display:flex;flex-direction:column;align-items:center;gap:5px;font-size:14px;color:var(--muted);transition:background .2s,border-color .2s,color .2s,transform .12s var(--spring)}
+.use .on{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
+.hint{font-size:13px;color:var(--muted);margin-top:10px}.hint:empty{display:none}.hint.bad{color:var(--warn)}
+.help{background:var(--card);border:1px solid var(--line2);border-radius:var(--r);padding:18px;display:flex;flex-direction:column;gap:12px}
+.help h2{font-size:17px;font-weight:600;margin:0}.help ol{margin:0;padding-left:22px}.help li+li{margin-top:6px}
+.help .go{display:flex;gap:10px}.help .go button{flex:1;border:1px solid var(--line);border-radius:20px;padding:11px 8px;background:var(--card2)}
+.help .go .on{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
 .hidden{display:none!important}
 .gone main{opacity:.35;pointer-events:none}
 main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
@@ -76,10 +84,12 @@ main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M17.7 5a9 9 0 0 1 0 14"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/><path d="M16 10l4 4m0 -4l-4 4"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M7 6a7.75 7.75 0 1 0 10 0"/><path d="M12 4v8"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
   <symbol id="i-talk" viewBox="0 0 24 24"><path d="M3 20l1.3 -3.9a9 8 0 1 1 3.4 2.9l-4.7 1"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></symbol>
 </svg>
 <header><div class="av" id="av"></div><div style="flex:1;min-width:0"><h1 id="name">Connecting…</h1><div class="sub" id="sub"></div></div><button class="power hidden" id="power" aria-label="Turn my card on or off"><svg class="i" aria-hidden="true"><use href="#i-power"/></svg></button></header>
 <div class="note hidden" id="note"></div>
+<div class="help hidden" id="help"></div>
 <main id="main" class="hidden"></main>
 <div class="themes" id="themes"></div>
 <script>
@@ -126,6 +136,7 @@ function build() {
   $("main").innerHTML = `
   <div class="card"><div class="t"><span>My volume</span><b id="volOut"></b></div><input type="range" min="0" max="150" data-r="volume" aria-label="My volume"><div class="meter"><i id="level"></i></div></div>
   <div class="big"><button id="mute"></button><button id="mic"></button><button id="boost"></button></div>
+  <div class="card"><div class="t"><span>Use this phone as</span></div><div class="use"><button id="asOut"></button><button id="asMic"></button></div><div class="hint" id="useHint"></div></div>
   <div class="card"><div class="t"><span>Listen to</span></div>${row("hear_media", "media_vol", null, "Everything on the laptop")}${st.apps.map(a => row("app_on", "app_vol", a.key, a.name, true)).join("")}${st.people.map(p => row("hear_on", "hear_vol", p.id, p.name)).join("")}</div>
   ${st.has_mic ? `<div class="card"><div class="t"><span>My mic's volume</span><b id="micOut"></b></div><input type="range" min="0" max="200" data-r="mic_vol" aria-label="My mic volume"><div class="meter"><i id="micLevel"></i></div>
     <div class="t" style="margin:16px 0 8px"><span>Echo filter</span></div><div class="seg" id="echo">${["off", "light", "strong"].map(v => `<button data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}</div></div>` : ""}
@@ -156,6 +167,7 @@ function paint() {
   big("mute", m.mute ? "mute" : "vol", m.mute ? "Sound muted" : "Mute sound", m.mute ? "red" : "on");
   big("mic", m.mic_on && st.has_mic ? "mic" : "micoff", !st.has_mic ? "No mic" : m.mic_on ? "Mic on" : "Mic off", !st.has_mic ? "" : m.mic_on ? "on" : "red");
   big("boost", "talk", "Voice boost", m.boost ? "on" : "red");
+  paintUse();
   $("level").style.width = Math.min(1, st.level) * 100 + "%";
   if (st.has_mic) {
     $("micOut").textContent = val("mic_vol") + "%";
@@ -174,7 +186,7 @@ function head() {
   const off = !!st.me.off;
   $("power").classList.remove("hidden"); $("power").classList.toggle("red", off);
   document.body.classList.toggle("z", off); $("main").inert = off;
-  $("sub").textContent = off ? "You're switched off. Press the power button to come back" : !st.running ? "The app is stopped" : !st.device ? "No headphones picked on the laptop" : st.ok ? (dev ? dev[1] : st.device) : "Headphones not connected";
+  $("sub").textContent = off ? "You're switched off. Press the power button to come back" : !st.running ? "The app is stopped" : !st.device ? "No headphones picked on the laptop" : st.phone_output ? (st.ok ? "Playing on this phone" : "Tap Speaker to hear it here") : st.ok ? (dev ? dev[1] : st.device) : "Headphones not connected";
   $("sub").className = "sub" + (off || (st.running && st.ok) ? "" : " bad");
   const warn = !off && st.me.mic_on && st.mic_muted ? "Your mic is muted on the headset itself. Flip the mic arm down or press its mute button." : "";
   $("note").textContent = warn; $("note").classList.toggle("hidden", !warn);
@@ -185,9 +197,14 @@ document.addEventListener("input", e => {
   setRange(el, el.value); send(k, +el.value, el.dataset.id || undefined); paint();
 });
 document.addEventListener("click", e => {
-  const b = e.target.closest("button"); if (!b || !st) return;
+  const paused = speaker.on && speaker.ctx && speaker.ctx.state !== "running";
+  for (const c of [speaker.ctx, mic.ctx]) if (c && c.state !== "running") c.resume();
+  const b = e.target.closest("button"); if (!b || !st || (paused && b.id === "asOut")) return;
   const toggle = k => { st.me[k] = !st.me[k]; send(k, st.me[k]); paint(); };
   if (navigator.vibrate) navigator.vibrate(8);
+  if (b.id === "asOut") { speaker.on ? speaker.stop() : speaker.start(); return; }
+  if (b.id === "asMic") { mic.on ? mic.stop() : mic.start(); return; }
+  if (b.dataset.help) { helpClick(b.dataset.help); return; }
   if (b.id === "power") { toggle("off"); head(); return; }
   if (b.id === "mute" || b.id === "boost") toggle(b.id);
   if (b.id === "mic") { if (st.has_mic) toggle("mic_on"); }
@@ -200,10 +217,16 @@ async function poll() {
   try {
     const c = new AbortController(), t = setTimeout(() => c.abort(), 4000);
     const r = await fetch(api + "/state", {signal: c.signal}); clearTimeout(t);
-    if (r.status === 404) { location.reload(); return; }  // a new code was made for this person
+    if (r.status === 404) { speaker.halt(); mic.halt(); location.reload(); return; }  // a new code was made for this person
     const n = await r.json();
     if (st) for (const k of ["off", "mute", "mic_on", "boost", "echo"]) if (fresh(k)) n.me[k] = st.me[k];
     st = n; document.body.classList.remove("gone");
+    if (speaker.on && st.phone_output) speaker.mine = true;
+    if (mic.on && st.phone_mic) mic.mine = true;
+    if (speaker.on && speaker.mine && st.output_was) send("phone_output", true);  // we were gone for a while: take it back
+    if (mic.on && mic.mine && st.mic_was) send("phone_mic", true);
+    if (mic.on && mic.mine && !st.phone_mic && !fresh("phone_mic")) { mic.halt(); mic.note = "Another microphone was picked on the laptop."; }
+    if (speaker.on && speaker.mine && !st.phone_output && !fresh("phone_output")) { speaker.halt(); speaker.note = "Other headphones were picked on the laptop."; }
     if (!myTheme) theme(st.theme || "calm");
     const s = JSON.stringify([st.apps.map(a => a.key + a.name), st.people.map(p => p.id + p.name), st.has_mic]);
     if (s !== sig && !Object.values(touched).some(t => Date.now() - t < 1200)) { sig = s; build(); }
@@ -214,12 +237,147 @@ async function poll() {
   } catch (e) {
     document.body.classList.add("gone");
     if (!st) $("name").textContent = "Watch Party";
-    $("sub").textContent = "Can't reach the laptop. Is the app open, and are you on the same Wi-Fi?"; $("sub").className = "sub bad"; $("sub").style.whiteSpace = "normal";
+    $("sub").textContent = "Can't reach the laptop. Check that this phone is on the same Wi-Fi and the app is open. It reconnects by itself, no need to scan again."; $("sub").className = "sub bad"; $("sub").style.whiteSpace = "normal";
     wait = 1500;
   }
   if (!document.body.classList.contains("gone")) $("sub").style.whiteSpace = st.me.off ? "normal" : "";
   setTimeout(poll, wait);
 }
+// --- this phone as speaker -------------------------------------------------------
+// The laptop sends 48 kHz stereo in one long download. Pieces are lined up on the phone's own
+// sound clock; a piece is made one step longer or shorter when the reserve drifts.
+const LEAD = 0.1;  // seconds in reserve
+const speaker = {
+  on: false, ctx: null, at: 0, run: 0, lead: LEAD, want: LEAD, note: "", stats: {gaps: 0, jumps: 0, pieces: 0},
+  async start() {
+    this.on = true; this.mine = false; this.note = "Connecting…"; const run = ++this.run; paintUse();
+    try { if (navigator.audioSession) navigator.audioSession.type = mic.on ? "play-and-record" : "playback"; } catch (e) {}  // iPhone: also with the silent switch on
+    try {
+      if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)({sampleRate: 48000, latencyHint: "interactive"});
+      this.ctx.onstatechange = () => paintUse();
+      this.ctx.resume();
+    } catch (e) { this.on = false; this.note = "This phone's browser can't play it. Try Chrome or Safari."; paintUse(); return; }
+    awake(); send("phone_output", true);
+    while (this.on && run === this.run) {
+      try { await this.listen(run); } catch (e) {}
+      if (this.on && run === this.run) { this.note = "Lost the laptop, trying again…"; paintUse(); await new Promise(r => setTimeout(r, 700)); }
+    }
+  },
+  async listen(run) {
+    this.stopper = new AbortController();
+    const r = await fetch(api + "/listen", {signal: this.stopper.signal, cache: "no-store"});
+    if (!r.ok) throw 0;
+    const rd = r.body.getReader(); let rest = new Uint8Array(0);
+    this.at = 0; this.note = ""; paintUse();
+    for (;;) {
+      const quiet = setTimeout(() => this.stopper.abort(), 5000);
+      const {done, value} = await rd.read(); clearTimeout(quiet);
+      if (done || !this.on || run !== this.run) return;
+      const all = new Uint8Array(rest.length + value.length); all.set(rest); all.set(value, rest.length);
+      const n = all.length >> 2; rest = all.slice(n * 4);
+      if (n >= 2) this.piece(new Int16Array(all.buffer, 0, n * 2), n);
+    }
+  },
+  piece(x, n) {
+    const c = this.ctx, sr = 48000;
+    if (c.state !== "running") { this.at = 0; return; }  // a phone call or Siri took the sound
+    const now = c.currentTime; let lead = this.at - now;
+    if (lead < 0.005) {
+      if (this.at) { this.stats.gaps++; this.want = Math.min(0.4, this.want + 0.03); this.calm = now; }  // ran dry: keep more in reserve
+      this.at = Math.ceil((now + this.want) * sr) / sr; lead = this.lead = this.want;
+    } else if (lead > this.want + 0.35) { this.stats.jumps++; return; }  // far behind after a hiccup: skip
+    if (now - (this.calm || 0) > 60) { this.want = Math.max(LEAD, this.want - 0.02); this.calm = now; }
+    this.lead += (lead - this.lead) * 0.05;
+    const err = this.lead - this.want, m = n + (err > 0.015 ? -Math.ceil(n / 400) : err < -0.015 ? Math.ceil(n / 400) : 0);
+    const b = c.createBuffer(2, m, sr);
+    for (let ch = 0; ch < 2; ch++) {
+      const out = b.getChannelData(ch), step = m > 1 ? (n - 1) / (m - 1) : 0;
+      for (let i = 0; i < m; i++) {
+        const p = i * step, k = Math.min(n - 2, p | 0), f = p - k;
+        out[i] = (x[k * 2 + ch] * (1 - f) + x[k * 2 + 2 + ch] * f) / 32768;
+      }
+    }
+    const s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start(this.at);
+    this.at = Math.round(this.at * sr + m) / sr; this.stats.pieces++;
+  },
+  halt() { this.on = false; this.run++; if (this.stopper) this.stopper.abort(); if (this.ctx) { this.ctx.close(); this.ctx = null; } awake(); },
+  stop() { this.halt(); this.note = ""; send("phone_output", false); paintUse(); }
+};
+
+// --- this phone as microphone: browsers only allow that on the secure page ----------
+const mic = {
+  on: false, note: "", sent: 0, busy: 0, failed: 0,
+  async start() {
+    if (!window.isSecureContext || !navigator.mediaDevices) { showHelp(); return; }
+    this.on = true; this.mine = false; this.note = "Starting…"; paintUse();
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({audio: {channelCount: 1, echoCancellation: speaker.on, noiseSuppression: true, autoGainControl: true}});
+      try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) {}
+      const c = this.ctx = new (window.AudioContext || window.webkitAudioContext)({latencyHint: "interactive"});
+      await c.audioWorklet.addModule("/mic.js");
+      if (!this.on) throw 0;
+      const node = new AudioWorkletNode(c, "wpa-mic", {numberOfOutputs: 1});
+      c.createMediaStreamSource(this.stream).connect(node); node.connect(c.destination); c.resume();
+      this.session = Date.now().toString(36); this.n = 0; this.failed = 0;
+      node.port.onmessage = e => this.piece(e.data);
+      this.stream.getTracks()[0].onended = () => { if (this.on) { this.stop(); this.note = "The phone took the microphone back. Tap Microphone to start again."; paintUse(); } };
+      this.note = ""; awake(); send("phone_mic", true);
+    } catch (e) {
+      const no = e && e.name === "NotAllowedError"; this.halt();
+      this.note = no ? "The microphone isn't allowed for this page. Allow it in the browser's site settings, then tap again." : "The microphone didn't start. Close other apps that use it and tap again.";
+    }
+    paintUse();
+  },
+  async piece(x) {
+    if (!this.on || this.busy > 5) return;  // Wi-Fi can't keep up: skip instead of getting later and later
+    const q = `${this.session}-${this.n++}-${this.ctx.sampleRate}`; this.busy++;
+    try {
+      const r = await fetch(api + "/mic?" + q, {method: "POST", body: x.buffer});
+      if (r.ok) { this.sent++; this.failed = 0; if (this.note) { this.note = ""; paintUse(); } }
+    } catch (e) { if (this.on && ++this.failed === 25) { this.note = "Lost the laptop, trying again…"; paintUse(); } }
+    this.busy--;
+  },
+  halt() { this.on = false; if (this.stream) this.stream.getTracks().forEach(t => { t.onended = null; t.stop(); }); if (this.ctx) this.ctx.close(); this.stream = this.ctx = null; awake(); },
+  stop() { this.halt(); this.note = ""; send("phone_mic", false); paintUse(); }
+};
+
+let lock = null;
+async function awake() {  // keep the screen on while the phone plays or listens, where the browser allows it
+  const want = speaker.on || mic.on;
+  try {
+    if (want && !lock && navigator.wakeLock && !document.hidden) { lock = await navigator.wakeLock.request("screen"); lock.onrelease = () => { lock = null; }; }
+    if (!want && lock) { lock.release(); lock = null; }
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) return; awake(); for (const c of [speaker.ctx, mic.ctx]) if (c && c.state !== "running") c.resume(); });
+
+function paintUse() {
+  if (!$("asOut")) return;
+  big("asOut", "vol", speaker.on ? "Speaker on" : "Speaker", speaker.on ? "on" : "");
+  big("asMic", "mic", mic.on ? "Microphone on" : "Microphone", mic.on ? "on" : "");
+  const paused = speaker.on && speaker.ctx && speaker.ctx.state !== "running";
+  const note = speaker.note || (paused ? "The phone paused the sound. Tap anywhere to hear it again." : "") || mic.note;
+  $("useHint").textContent = note || (speaker.on || mic.on ? "Keep this page open and the screen on." : "");
+  $("useHint").classList.toggle("bad", !!note && !note.endsWith("ing…"));
+}
+
+async function showHelp() {
+  const i = /iPhone|iPad|Mac/.test(navigator.userAgent);
+  $("help").innerHTML = `<h2>One extra step for the microphone</h2>
+    <div>Phones only share the microphone with a secure page. This laptop has one, but it made its own certificate, so your phone will say the page isn't private. That's expected for this address only:</div>
+    <div style="font-weight:600">${esc(location.hostname)}</div>
+    <ol>${i ? "<li>Tap <b>Show Details</b></li><li>Tap <b>visit this website</b></li>" : "<li>Tap <b>Advanced</b></li><li>Tap <b>Continue to this address</b></li>"}<li>Tap <b>Microphone</b> again and allow it</li></ol>
+    <div class="go"><button data-help="no">Not now</button><button class="on" data-help="go">Open secure page</button></div>`;
+  $("help").classList.remove("hidden"); $("help").scrollIntoView({behavior: "smooth", block: "center"});
+}
+async function helpClick(a) {
+  if (a === "no") { $("help").classList.add("hidden"); return; }
+  try {
+    const {port} = await (await fetch(api + "/secure")).json(); if (!port) throw 0;
+    speaker.halt(); location.href = `https://${location.hostname}:${port}${location.pathname}`;
+  } catch (e) { $("help").classList.add("hidden"); mic.note = "The laptop couldn't open its secure page."; paintUse(); }
+}
+
 theme(myTheme || "calm");
 poll();
 </script>

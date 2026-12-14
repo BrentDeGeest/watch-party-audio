@@ -352,7 +352,7 @@ function deviceOptions(list, selected, opts) {
     if (d.handsfree && !opts.mic) dis = "disabled";
     html += `<option value="${esc(d.id)}" ${isSel ? "selected" : ""} ${dis}>${esc(label)}</option>`;
   }
-  if (selected && !found) html += `<option value="${esc(selected.id)}" selected>${esc(selected.name)} (not connected)</option>`;
+  if (selected && !found) html += `<option value="${esc(selected.id)}" selected>${esc(selected.name)}${selected.id.startsWith("phone:") ? "" : " (not connected)"}</option>`;
   return html;
 }
 
@@ -957,7 +957,7 @@ async function showQr(id, fresh) {
   if (!d.open) { d.showModal(); document.activeElement.blur(); }
   if (!cfg.settings.remotes) {
     $("qrBody").innerHTML = `<h2>Phone remote for ${esc(p.name)}</h2>
-      <div>Control ${esc(p.name)}'s volume, mute, mic and what they listen to from a phone. Nothing to install.</div>
+      <div>Use a phone as ${esc(p.name)}'s remote, speaker or microphone. Nothing to install.</div>
       <div class="note info" style="text-align:left">This lets phones on your Wi-Fi reach this app. Each code only works for one person. Windows may ask for permission once: tick private networks and click Allow.</div>
       <div class="row"><button class="btn" data-qr="close">Not now</button><button class="btn on" data-qr="on">Turn on</button></div>`;
     return;
@@ -972,10 +972,10 @@ async function showQr(id, fresh) {
   const l = r.links[qrPick];
   $("qrBody").innerHTML = `<h2>Phone remote for ${esc(p.name)}</h2>
     <div class="qr" role="img" aria-label="QR code">${l.qr}</div>
-    <div>Scan with the phone's camera</div>
+    <div>Scan with the phone's camera. Once is enough: add the page to the phone's home screen or bookmarks</div>
     <div class="status" id="qrStatus"></div>
     <div class="qrlink">${esc(l.url)}</div>
-    <div class="status">Doesn't open? Use the same Wi-Fi as this laptop (not a guest network), and allow the app if Windows asks.</div>
+    <div class="status">Doesn't open later? Nearly always the phone isn't on the same Wi-Fi as this laptop (guest networks don't work). No need to scan again.</div>
     <div class="row" style="flex-wrap:wrap;justify-content:center">${r.links.length > 1 ? `<button class="btn" data-qr="next">Try another address</button>` : ""}
       <button class="btn" data-qr="fresh" title="The old code and the phone using it stop working">Make a new code</button><button class="btn on" data-qr="close">Done</button></div>`;
   updateLive();
@@ -1043,9 +1043,10 @@ function updateLive() {
       txt = `Playing · ${s.buffer_ms} ms buffer`; cls = "ok";
       if (s.callmode) { txt = "Playing through the Bluetooth call channel (mic on)"; cls = "warn"; }
     }
+    else if (s.output && p.output.id.startsWith("phone:")) { txt = `Open the page on ${p.name}'s phone and tap Speaker, or pick headphones here`; cls = "warn"; }
     else if (s.output) { txt = s.output; cls = "bad"; }
     if (p.off) {}
-    else if (cfg.running && p.mic_on && s.mic && s.mic !== "ok") txt += ` · mic: ${s.mic}`;
+    else if (cfg.running && p.mic_on && s.mic && s.mic !== "ok") txt += (p.mic || {}).id?.startsWith("phone:") ? " · mic: tap Microphone on the phone" : ` · mic: ${s.mic}`;
     else if (cfg.running && p.mic_on && micMuted[p.id]) txt += " · mic is muted on the headset";
     q("status").textContent = txt;
   }

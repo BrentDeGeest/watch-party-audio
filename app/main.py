@@ -28,6 +28,7 @@ import engine as eng  # noqa: E402
 import devvol  # noqa: E402  (after engine: import order matters for Windows COM)
 import appaudio  # noqa: E402
 import callcheck  # noqa: E402
+import phoneaudio  # noqa: E402
 import remote  # noqa: E402
 import rescue  # noqa: E402
 import updater  # noqa: E402
@@ -89,6 +90,14 @@ def migrate(cfg):
     cfg.setdefault("call", {"on": False, "people": "all"})  # everyone's mics as one mic for Discord
     cfg.setdefault("auto_route", True)
     # program -> {"name", "to": ["room" or person ids]}: programs with their own spot; empty = follows the cards
+    if not cfg.get("discord_split"):  # Discord became two programs: its pings start with the settings of the call
+        for apps in [p["apps"] for p in cfg.get("people", [])] + [cfg.get("programs") or {}]:
+            if "discord" in apps:
+                apps.setdefault(appaudio.DISCORD_SOUNDS, copy.deepcopy(apps["discord"]))
+        for key, name in (("discord", "Discord calls"), (appaudio.DISCORD_SOUNDS, "Discord sounds")):
+            if key in (cfg.get("programs") or {}):
+                cfg["programs"][key]["name"] = name
+        cfg["discord_split"] = True
     here = {p["id"] for p in cfg.get("people", []) if p.get("id")} | {"room"}
     cfg["programs"] = {k: {"name": v.get("name") or k, "to": [x for x in v.get("to") or [] if x in here]}
                        for k, v in (cfg.get("programs") or {}).items() if isinstance(v, dict)}
@@ -276,7 +285,7 @@ class App:
         here = {s["id"] for s in self.devices["speakers"] if not rescue.is_virtual(s["name"])}
         out = [(self.effective().get("room") or {}).get("output")]
         out += [p.get("output") for p in self.config.get("people", []) if not p.get("off")]
-        return any((o or {}).get("id") in here for o in out)
+        return any((o or {}).get("id") in here or phoneaudio.listening((o or {}).get("id")) for o in out)
 
     def take_route(self, restore):
         self.route = {"routed": True, "restore": restore}
@@ -335,7 +344,7 @@ class App:
         """Headsets mute their own mic (a flipped-up arm, a button): Windows knows, so show it.
         Also reads how much the Discord cable boosts, so the app can undo it."""
         self.mic_muted = {p["id"]: bool(devvol.get(p["mic"]["id"]).get("mute"))
-                          for p in self.config.get("people", []) if (p.get("mic") or {}).get("id")}
+                          for p in self.config.get("people", []) if (p.get("mic") or {}).get("id") and not phoneaudio.is_phone(p["mic"]["id"])}
         call, cable = self.engine.outputs.get("call"), self.devices.get("call_cable")
         if call and cable:
             db = devvol.gain_db(cable["mic"]["id"])
@@ -764,6 +773,7 @@ def background_step(now, started, tick):
             log("that keeps happening: starting the whole app again")
             os._exit(71)  # the guard does the rest
     APP.check_mics()
+    APP.remote.give_back()
     APP.volume_keys()
     APP.engine.expire_tests()
     # window closed (and not just reloaded): stop

@@ -27,6 +27,7 @@ from soundcard.mediafoundation import _ffi
 
 import appaudio
 import echo
+import phoneaudio
 
 warnings.filterwarnings("ignore", module="soundcard")
 
@@ -371,10 +372,11 @@ class MicThread(Worker):
         gain = 0.0
         while not self.stop_flag.is_set():
             try:
-                mic = _find(sc.all_microphones(), self.dev_id, self.dev_name)
+                phone = phoneaudio.is_phone(self.dev_id)
+                mic = phoneaudio.microphone(self.dev_id) if phone else _find(sc.all_microphones(), self.dev_id, self.dev_name)
                 if mic is None:
                     self.status = "mic not found"
-                    time.sleep(2)
+                    time.sleep(0.3 if phone else 2)
                     continue
                 with mic.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as rec:
                     self.beat, self.status = time.time(), "ok"
@@ -544,6 +546,8 @@ def play_block(player, block):
     """player.play(), without the bug in soundcard: that one hands over ALL the free room in
     the device's buffer, even when the block is shorter, so the rest plays as a gap. Devices
     that ask for 20 ms at a time (HS80) got a 10 ms hole every time and sounded robotic."""
+    if isinstance(player, phoneaudio.PhoneSpeaker):
+        return player.write(block)
     data = np.ascontiguousarray(block, dtype=np.float32)
     while len(data):
         n = min(player._render_available_frames(), len(data))
@@ -614,10 +618,11 @@ class OutputThread(Worker):
     def run(self):
         while not self.stop_flag.is_set():
             try:
-                spk = _find(sc.all_speakers(), self.dev_id, self.dev_name)
+                phone = phoneaudio.is_phone(self.dev_id)
+                spk = phoneaudio.speaker(self.dev_id) if phone else _find(sc.all_speakers(), self.dev_id, self.dev_name)
                 if spk is None:
                     self.status = "device not connected"
-                    time.sleep(2)
+                    time.sleep(0.3 if phone else 2)
                     continue
                 with spk.player(samplerate=SR, channels=2, blocksize=self.blocksize) as player:
                     self.beat, self.status = time.time(), "ok"

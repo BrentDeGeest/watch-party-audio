@@ -12,12 +12,16 @@ import json
 import os
 import secrets
 import socket
+import ssl
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import psutil
 
+import phoneaudio
 import qr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -69,7 +73,12 @@ class Remote:
         self.path = os.path.join(data_dir, "remotes.json")
         self.lock = threading.Lock()
         self.server = None
+        self.secure = None  # the same page over https, only once someone wants to use their phone's mic
+        self.secure_lock = threading.Lock()
+        self.cert = os.path.join(data_dir, "phone-page.pem")
         self.error = None
+        self.alone = {}     # (person id, "output" or "mic") -> since when their phone is gone
+        self.returned = {}  # (person id, "output" or "mic") -> what it was given back to, and if the mic was on
         self.seen = {}  # person id -> last time their phone asked for something
         try:
             with open(self.path, encoding="utf-8") as f:
@@ -83,6 +92,7 @@ class Remote:
             if fresh or pid not in self.tokens:
                 self.tokens[pid] = secrets.token_urlsafe(16)
                 self.seen.pop(pid, None)
+                phoneaudio.drop(pid)
                 self._save()
             return self.tokens[pid]
 
@@ -91,6 +101,7 @@ class Remote:
             gone = [p for p in self.tokens if p not in pids]
             for p in gone:
                 del self.tokens[p]
+                phoneaudio.drop(p)
             if gone:
                 self._save()
 
@@ -123,11 +134,83 @@ class Remote:
                 self.error = None
             except OSError as e:
                 self.error = f"Phone remotes couldn't start: {e}"
+            if self.server and os.path.exists(self.cert):  # someone used it before: their saved page must work
+                threading.Thread(target=self.start_secure, daemon=True).start()
         elif not on and self.server:
-            s, self.server = self.server, None
-            s.shutdown()
-            s.server_close()
+            with self.secure_lock:  # together, so a phone can't open the secure page again in between
+                servers = [self.secure, self.server]
+                self.secure = self.server = None
+            for s in filter(None, servers):
+                s.shutdown()
+                s.server_close()
+            phoneaudio.drop_all()
             self.seen = {}
+
+    def start_secure(self):
+        """Opens the https page. Returns its port, or None."""
+        with self.secure_lock:
+            if self.secure or not self.server:
+                return self.secure and self.port + 1
+            try:
+                old = os.path.exists(self.cert) and time.time() - os.path.getmtime(self.cert) > 700 * 86400
+                if old or not os.path.exists(self.cert):
+                    subprocess.run([sys.executable, os.path.join(HERE, "phonecert.py"), self.cert, *lan_addresses()],
+                                   check=True, timeout=60, creationflags=subprocess.CREATE_NO_WINDOW)
+                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+                ctx.load_cert_chain(self.cert)
+                srv = RemoteServer(("0.0.0.0", self.port + 1), type("Handler", (RemoteHandler,), {"remote": self}))
+                # the handshake happens in each phone's own thread, so a slow one can't block the rest
+                srv.socket = ctx.wrap_socket(srv.socket, server_side=True, do_handshake_on_connect=False)
+                threading.Thread(target=srv.serve_forever, daemon=True, name="remote-secure").start()
+                self.secure = srv
+                return self.port + 1
+            except Exception as e:
+                print("secure phone page:", e, flush=True)
+                return None
+
+    def give_back(self, wait=20):
+        """A phone that's gone (battery, Wi-Fi, page closed) gives the sound back to the headphones."""
+        for p in list(self.app.config.get("people", [])):
+            for what, here in (("output", phoneaudio.listening), ("mic", phoneaudio.talking)):
+                at, dev = (p["id"], what), (p.get(what) or {}).get("id")
+                if not phoneaudio.is_phone(dev) or not p.get(what + "_before") or (self.server and here(dev)):
+                    self.alone.pop(at, None)
+                    continue
+                since = self.alone.setdefault(at, time.time())
+                if self.server and time.time() - since < wait:
+                    continue
+                self.alone.pop(at, None)
+                sets = self.phone_as(p["id"], what, False)
+                if what == "mic":  # nobody is there to see it: never switch another mic on
+                    sets[-1][1] = False
+                was_on = bool(p.get("mic_on"))
+                self.app.patch({"set": sets})
+                self.returned[at] = (p[what + "_before"].get("id"), was_on)
+
+    def was_phone(self, p, what):
+        """Given back because the phone was gone, and nothing else was picked since."""
+        back = self.returned.get((p["id"], what))
+        return bool(back) and back[0] == (p.get(what) or {}).get("id")
+
+    def phone_as(self, pid, what, on):
+        """The phone takes over someone's headphones ("output") or microphone ("mic"), and gives them back."""
+        p, base, before = self.app.person(pid), ["people", pid], what + "_before"
+        now = p.get(what) or None
+        mine = phoneaudio.is_phone((now or {}).get("id"))
+        sets = []
+        if on and not mine:
+            sets = [[base + [before], now], [base + [what], phoneaudio.device(pid, p["name"])]]
+            if what == "mic":
+                sets += [[base + ["mic_on_before"], bool(p.get("mic_on"))]]
+        elif not on and mine:
+            sets = [[base + [what], p.get(before)]]
+            if what == "mic":
+                sets += [[base + ["mic_on"], bool(p.get("mic_on_before") and p.get(before))]]
+        if on and what == "mic":  # a muted phone that lost the Wi-Fi comes back muted
+            sets += [[base + ["mic_on"], self.returned[(pid, what)][1] if self.was_phone(p, what) else True]]
+        self.returned.pop((pid, what), None)
+        return sets
 
     def status(self):
         now = time.time()
@@ -149,6 +232,9 @@ class Remote:
         return {"rev": self.app.rev, "running": bool(cfg.get("running")), "theme": cfg["settings"].get("theme", "calm"),
                 "index": [o["id"] for o in cfg["people"]].index(pid), "name": p["name"],
                 "me": {k: p.get(k) for k in FIELDS}, "device": (p.get("output") or {}).get("name"),
+                "phone_output": phoneaudio.is_phone((p.get("output") or {}).get("id")),
+                "phone_mic": phoneaudio.is_phone((p.get("mic") or {}).get("id")),
+                "output_was": self.was_phone(p, "output"), "mic_was": self.was_phone(p, "mic"),
                 "has_mic": bool(p.get("mic")), "mic_muted": bool(self.app.mic_muted.get(pid)),
                 "ok": mine.get("output") == "ok", "level": mine.get("level", 0), "mic_db": mine.get("mic_db"),
                 "talking": bool(mine.get("talking")), "apps": apps, "people": others}
@@ -158,7 +244,11 @@ class Remote:
         base = ["people", pid]
         if self.app.person(pid).get("off") and k != "off":
             raise ValueError("this card is switched off")
-        if k in FIELDS:
+        if k in ("phone_output", "phone_mic"):
+            sets = self.phone_as(pid, k[6:], bool(v))
+            if not sets:
+                return
+        elif k in FIELDS:
             if k == "mic_on" and not self.app.person(pid).get("mic"):
                 raise ValueError("no mic picked")
             sets = [[base + [k], FIELDS[k](v)]]
@@ -191,6 +281,32 @@ class RemoteServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False  # on Windows, reuse would let another program share the port
 
+    MAX_EACH, MAX_ALL = 24, 72  # connections open at once; one phone uses about six
+
+    def __init__(self, *a):
+        self.open, self.open_lock = {}, threading.Lock()
+        super().__init__(*a)
+
+    def process_request(self, request, client_address):
+        with self.open_lock:
+            n = self.open.get(client_address[0], 0)
+            full = n >= self.MAX_EACH or sum(self.open.values()) >= self.MAX_ALL
+            if not full:
+                self.open[client_address[0]] = n + 1
+        if full:
+            self.shutdown_request(request)
+        else:
+            super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            with self.open_lock:
+                n = self.open.pop(client_address[0], 1) - 1
+                if n:
+                    self.open[client_address[0]] = n
+
     def handle_error(self, request, client_address):
         pass  # a phone that went to sleep mid-request is normal
 
@@ -199,6 +315,7 @@ class RemoteHandler(BaseHTTPRequestHandler):
     remote = None
     protocol_version = "HTTP/1.1"
     timeout = 20
+    disable_nagle_algorithm = True  # small pieces of sound must leave right away
     server_version, sys_version = "WatchParty", ""
 
     def log_message(self, *a):
@@ -229,6 +346,8 @@ class RemoteHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/theme.css":
             return self._file("theme.css", "text/css; charset=utf-8")
+        if self.path == "/mic.js":
+            return self._file("mic.js", "text/javascript; charset=utf-8")
         pid, what = self._route()
         if not pid:
             if what == "":
@@ -241,21 +360,66 @@ class RemoteHandler(BaseHTTPRequestHandler):
             return self._file("remote.html", "text/html; charset=utf-8")
         if what == "state":
             return self._send(200, self.remote.view(pid))
+        if what == "secure":
+            return self._send(200, {"port": self.remote.start_secure()})
+        if what == "listen":
+            return self._listen(pid)
         self._send(404, {"error": "not found"})
+
+    def _listen(self, pid):
+        """One long download: 48 kHz stereo, 16 bit, for as long as the phone listens."""
+        self.close_connection = True
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        phone = phoneaudio.phone("phone:" + pid)
+        li, token = phone.listen(), self.path.split("/")[2]
+        check = time.time()
+        try:
+            while True:
+                data = li.get(1)
+                if li.closed or not self.remote.server:
+                    return
+                if time.time() - check > 2:  # a new code was made, or the person was removed
+                    check = time.time()
+                    if self.remote.who(token) != pid:
+                        return
+                self.wfile.write(data or bytes(1920))  # nothing to play yet: silence keeps the line open
+        except OSError:
+            pass
+        finally:
+            phone.leave(li)
+
+    def _mic(self, pid, raw):
+        """A piece of what the phone's microphone hears: /mic?<session>-<number>-<rate>"""
+        session, n, rate = self.path.split("?", 1)[1].split("-")
+        if len(session) > 20 or len(raw) % 2 or not 8000 <= int(rate) <= 96000:
+            raise ValueError("bad sound")
+        if not phoneaudio.is_phone(((self.remote.app.person(pid) or {}).get("mic") or {}).get("id")):
+            raise ValueError("another mic was picked on the laptop")
+        phoneaudio.phone("phone:" + pid).hear(session, int(n), raw, int(rate))
 
     def do_POST(self):
         try:
             n = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             n = -1
-        if not 0 < n <= 2000:
+        sound = self.path.split("?")[0].endswith("/mic")
+        if not 0 < n <= (40000 if sound else 2000):
             self.close_connection = True
             return self._send(413, {"error": "bad size"})
-        raw = self.rfile.read(n)
         pid, what = self._route()
-        if not pid or what != "set":
+        if not pid or what not in ("set", "mic"):
+            self.close_connection = True
             return self._send(404, {"error": "gone"})
+        raw = self.rfile.read(n)
         try:
+            if what == "mic":
+                self._mic(pid, raw)
+                return self._send(200, {"ok": True})
             self.remote.change(pid, json.loads(raw))
             return self._send(200, {"ok": True, "rev": self.remote.app.rev})
         except Exception as e:

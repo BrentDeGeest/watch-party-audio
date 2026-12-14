@@ -30,9 +30,11 @@ except Exception:  # pycaw missing: no app list
 
 SR = 48000
 
+DISCORD_SOUNDS = "discord-sounds"  # its pings, ringing and videos; plain "discord" is the call
+
 FRIENDLY = {"msedge": "Edge", "chrome": "Chrome", "firefox": "Firefox", "opera": "Opera", "brave": "Brave",
             "stremio": "Stremio", "stremio-shell-ng": "Stremio", "stremio-runtime": "Stremio",
-            "discord": "Discord", "spotify": "Spotify", "vlc": "VLC", "steam": "Steam",
+            "discord": "Discord calls", DISCORD_SOUNDS: "Discord sounds", "spotify": "Spotify", "vlc": "VLC", "steam": "Steam",
             "teams": "Teams", "ms-teams": "Teams", "zoom": "Zoom", "whatsapp": "WhatsApp"}
 
 
@@ -74,6 +76,20 @@ def main_process(proc):
         return proc.pid
 
 
+def _discord_part(proc):
+    """Discord plays calls from its window process and everything else from Chromium's
+    sound process. Recorded one by one, they can have their own volume and spot."""
+    try:
+        args = proc.cmdline()
+        if "--utility-sub-type=audio.mojom.AudioService" in args:
+            return DISCORD_SOUNDS, proc.pid
+        if "--type=renderer" in args:
+            return "discord", proc.pid
+    except Exception:
+        pass
+    return "discord", main_process(proc)  # another kind of Discord: all in one, like other programs
+
+
 def _started_by(pid):
     """Every process above this one: recording one of those includes this one too."""
     try:
@@ -109,7 +125,11 @@ def _identify(dev_id, pid):
         exe = proc.name()
         key = app_key(exe)
         skip = key in HIDDEN or _is_watch_party(proc)
-        main = None if skip else main_process(proc)
+        main = None
+        if key == "discord":
+            key, main = _discord_part(proc)
+        elif not skip:
+            main = main_process(proc)
         _known[at] = None if skip else (key, exe, main, _started_by(main))
     return _known[at]
 
