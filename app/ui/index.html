@@ -165,6 +165,11 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.3)}
 #alerts .note span{flex:1}
 #alerts .note svg{flex:none}
 #alerts .note.info{color:var(--text)}
+#progCard{grid-column:1/-1}
+.prog{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;align-items:center;border-top:1px solid var(--line);padding-top:10px}
+.prog .pn{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prog .why{grid-column:2}.prog .why:empty{display:none}
+@media(max-width:620px){.prog{grid-template-columns:1fr}.prog .why{grid-column:1}}
 .note.info{background:var(--card2);color:var(--muted)}
 .status{font-size:12px;color:var(--muted)}
 details summary{cursor:pointer;color:var(--muted);font-size:12.5px;list-style:none;display:flex;align-items:center;gap:6px;user-select:none}
@@ -212,6 +217,7 @@ dialog::backdrop{background:#000a}
   <symbol id="i-vol" viewBox="0 0 24 24"><path d="M15 8a5 5 0 0 1 0 8"/><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M7 6a7.75 7.75 0 1 0 10 0"/><path d="M12 4v8"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24"><path d="M4 4h6v6h-6z"/><path d="M14 4h6v6h-6z"/><path d="M4 14h6v6h-6z"/><path d="M17 14v6"/><path d="M14 17h6"/></symbol>
   <symbol id="i-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></symbol>
   <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14"/><path d="M5 12h14"/></symbol>
@@ -283,7 +289,7 @@ let auto = {active: false}, effSrc = null, apps = {}, appsOk = false, appsSig = 
 let saveTimer = null, saving = false, base = null, rev = 0, sliding = false;
 const snapshot = () => { base = JSON.parse(JSON.stringify(cfg)); };
 const isObj = x => x && typeof x === "object" && !Array.isArray(x);
-const DEEP = new Set(["room", "settings", "call", "apps", "hear_vol"]);
+const DEEP = new Set(["programs", "room", "settings", "call", "apps", "hear_vol"]);
 function diff(a, b, path, out) {  // a: what the app has, b: what the panel has now
   for (const k of Object.keys(b)) {
     if (k === "people" && !path.length) continue;
@@ -352,11 +358,11 @@ function deviceOptions(list, selected, opts) {
 
 function hears(p, id) { return p.hear_voices === "all" || (p.hear_voices || []).includes(id); }
 
-function lrow(k, attrs, on, label, vol, title, away) {
+function lrow(k, attrs, on, label, vol, title, away, awayText = "away") {
   return `<div class="lrow ${on ? "" : "off"} ${away ? "away" : ""}" ${away ? "inert" : ""}><button class="sw ${on ? "on" : ""}" data-k="${k}" ${attrs} title="${esc(title)}" aria-label="${esc(label)}"></button>
     <span title="${esc(title)}">${esc(label)}</span>
     <input type="range" min="0" max="150" step="1" value="${vol}" data-k="${k}_vol" ${attrs} aria-label="${esc(label)} volume">
-    <span class="pct">${away ? "away" : on ? vol + "%" : "off"}</span></div>`;
+    <span class="pct">${away ? awayText : on ? vol + "%" : "off"}</span></div>`;
 }
 
 // switched-off cards show last; cfg.people keeps the real order, so they return to their own spot
@@ -369,6 +375,9 @@ function listenRows(p) {
   if (appsOk && keys.length) {
     html += `<div class="sub">` + keys.map(k => {
       const a = (p.apps || {})[k] || {};
+      const at = (status.places || {})[k];  // has its own spot: that decides, not this switch
+      if (at && !at.includes(p.id)) return lrow("app", `data-app="${esc(k)}"`, false, apps[k].name, a.vol ?? 100, "Plays somewhere else: see Programs above", true, "moved");
+      if (at) return lrow("app", `data-app="${esc(k)}" disabled`, true, apps[k].name, a.vol ?? 100, "Plays here: see Programs above").replace(` data-k="app_vol" data-app="${esc(k)}" disabled`, ` data-k="app_vol" data-app="${esc(k)}"`);
       return lrow("app", `data-app="${esc(k)}"`, a.on !== false, apps[k].name, a.vol ?? 100, apps[k].name + (apps[k].active ? " (playing)" : ""));
     }).join("") + `</div>`;
   }
@@ -409,6 +418,41 @@ function callCard() {
       <div><div class="status">Discord output device</div>${esc(effSrc ? effSrc.name : "")}</div></div>` : ""}
     <div class="note warn hidden" id="callWarn"></div>
   </div>`;
+}
+// Programs with their own spot: "Opera only on the room speakers, Discord only in my headset"
+const progName = k => ((cfg.programs || {})[k] || {}).name || (apps[k] || {}).name || k;
+const progTo = k => ((cfg.programs || {})[k] || {}).to || [];
+const spotName = id => id === "room" ? "Room speakers" : (person(id) || {}).name || "?";
+const andList = l => l.length < 2 ? l.join("") : l.slice(0, -1).join(", ") + " and " + l[l.length - 1];
+function progNote(k) {
+  const to = progTo(k); if (!to.length) return "";
+  if (!cfg.running || !apps[k]) return apps[k] ? "" : "Not open right now. It will play here when it is";
+  const now = (status.places || {})[k] || [], gone = to.filter(id => !now.includes(id));
+  const names = l => andList(l.map(id => id === "room" ? "the room speakers" : spotName(id)));
+  if (!now.length) return `${names(gone)} can't play it right now, so it plays the normal way until then`.replace(/^t/, "T");
+  return `Only ${now.length === 1 && now[0] === "room" ? "on" : "for"} ${names(now)}` + (gone.length ? `. ${names(gone)} can't play it right now`.replace(". t", ". T") : "");
+}
+function programsCard() {
+  const chosen = Object.keys(cfg.programs || {}).filter(k => progTo(k).length);
+  const keys = [...new Set([...chosen, ...Object.keys(apps)])].sort((a, b) => progName(a).localeCompare(progName(b)));
+  if (!appsOk || !keys.length) return "";
+  const small = !!cfg.settings.programs_folded, list = small ? keys.filter(k => progTo(k).length) : keys;
+  const spots = ["room", ...shown(cfg.people).filter(p => !(p.guest && p.off) || chosen.some(k => progTo(k).includes(p.id))).map(p => p.id)];
+  return `<div class="card" id="progCard">
+    <div class="head"><div class="av" style="background:var(--card2);color:var(--muted)">${icon("apps")}</div>
+      <div class="who"><span style="font-weight:600;font-size:15px">Programs</span><span class="status">Choose where a program plays. Normal follows the cards below</span></div>
+      <button class="fold" id="progFold" aria-expanded="${!small}" title="${small ? "Show all programs" : "Show only programs with their own spot"}" aria-label="Show all programs or fewer">${icon("down")}</button></div>
+    ${list.map(k => { const to = progTo(k); return `<div class="prog" data-prog="${esc(k)}"><span class="pn" title="${esc(progName(k))}">${esc(progName(k))}</span>
+      <div class="chips"><button class="btn pill ${to.length ? "" : "is-on"}" data-spot="" aria-pressed="${!to.length}">Normal</button>${spots.map(id => {
+        const off = id !== "room" && (person(id) || {}).off, on = to.includes(id);
+        return `<button class="btn pill ${on ? "is-on" : ""}" data-spot="${esc(id)}" aria-pressed="${on}" ${off ? `style="opacity:.55" title="${esc(spotName(id))} is switched off"` : ""}>${esc(spotName(id))}</button>`; }).join("")}</div>
+      <span class="status why">${esc(progNote(k))}</span></div>`; }).join("")}
+  </div>`;
+}
+function updatePrograms() {
+  for (const r of document.querySelectorAll("#progCard .prog")) {
+    const w = r.querySelector(".why"), t = progNote(r.dataset.prog); if (w.textContent !== t) w.textContent = t;
+  }
 }
 let callSig = "";
 function updateCall() {
@@ -511,7 +555,7 @@ $("guestFold").onclick = () => { cfg.settings.guests_folded = !cfg.settings.gues
 let firstRender = true;
 function render() {
   const el = $("people");
-  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + callCard() + shown(cfg.people.filter(p => !p.guest)).map(p => card(p, cfg.people.indexOf(p))).join("") +
+  el.innerHTML = (auto.active ? roomCard() : sourceCard()) + callCard() + (auto.active ? programsCard() : "") + shown(cfg.people.filter(p => !p.guest)).map(p => card(p, cfg.people.indexOf(p))).join("") +
     `<button class="add" id="addPerson">${icon("plus")} Add person</button>`;
   const gs = cfg.people.filter(p => p.guest), here = gs.filter(p => !p.off).length;
   $("guestGrid").innerHTML = shown(gs).map(p => card(p, cfg.people.indexOf(p))).join("") ||
@@ -632,6 +676,15 @@ document.addEventListener("change", e => {
 
 document.addEventListener("click", e => {
   const b = e.target.closest("button"); if (!b) return;
+  if (b.id === "progFold") { cfg.settings.programs_folded = !cfg.settings.programs_folded; save(); render(); updateLive(); return; }
+  if (b.dataset.spot !== undefined) {
+    const k = b.closest(".prog").dataset.prog, id = b.dataset.spot, had = progTo(k);
+    cfg.programs = cfg.programs || {};
+    cfg.programs[k] = {name: progName(k), to: !id ? [] : had.includes(id) ? had.filter(x => x !== id) : [...had, id]};
+    if (id && id !== "room") fx(id, had.includes(id) ? "soft_off" : "soft_on");
+    save(); render(); updateLive();
+    return;
+  }
   if (b.id === "callOn") {
     cfg.call = {people: "all", ...cfg.call, on: !(cfg.call || {}).on};
     b.classList.toggle("on", cfg.call.on); save();
@@ -967,6 +1020,7 @@ function connectionToasts() {  // "Zelina's HS80 connected" / "... disconnected"
 }
 
 function updateLive() {
+  updatePrograms();
   const ss = status.source;
   $("srcDot").className = "dot " + (!cfg.running ? "" : ss && ss.status === "ok" ? "ok" : ss ? "bad" : "warn");
   for (const c of document.querySelectorAll(".card[data-id]")) {
@@ -1010,7 +1064,7 @@ async function poll() {
     auto = st.auto || {active: false}; effSrc = st.effective_source;
     if (cfg && wasActive !== auto.active) devicesChanged = true;  // redraw: room strip vs original device
     apps = st.status.apps || {}; appsOk = st.status.apps_supported !== false;
-    const aSig = JSON.stringify(Object.keys(apps)) + appsOk;
+    const aSig = JSON.stringify([Object.keys(apps), st.status.places]) + appsOk;
     if (cfg && aSig !== appsSig) devicesChanged = true;
     appsSig = aSig;
     if (cfg && st.rev > rev && !saveTimer && !saving && !busy()) {  // a phone or the volume keys changed something
@@ -1039,12 +1093,13 @@ function showAlerts(list) {
   if (sg === alertSig) return;
   alertSig = sg;
   $("alerts").innerHTML = now.map(a => `<div class="note ${a.kind === "warn" ? "warn" : "info"}">${icon(a.kind === "warn" ? "alert" : "vol")}<span>${esc(a.text)}</span>
-    ${a.do ? `<button class="btn" data-do="${esc(a.do)}">${esc(a.button)}</button>` : ""}
+    ${a.do ? `<button class="btn" data-do="${esc(a.do)}" data-arg="${esc(a.arg || "")}">${esc(a.button)}</button>` : ""}
     <button class="btn ghost" style="padding:4px" data-hide="${esc(a.id)}" title="Hide this" aria-label="Hide this message">${icon("x")}</button></div>`).join("");
 }
 $("alerts").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.hide) { hiddenAlerts.add(b.dataset.hide); alertSig = ""; b.closest(".note").remove(); }
+  if (b.dataset.do === "turn_up") { fetch("/api/turn-up", {method: "POST", body: JSON.stringify({id: b.dataset.arg})}); b.closest(".note").remove(); }
   if (b.dataset.do === "call") { cfg.call = {...(cfg.call || {people: "all"}), on: true}; save(); render(); }
 };
 

@@ -288,10 +288,11 @@ class SourceThread(Worker):
                         self.engine.echo_reference(d, "source")
                         outs = [o for o in self.engine.output_list() if o.pid != "call"]  # no movie in the call
                         blocks = self.engine.read_app_blocks() if any(o.app_mode for o in outs) else None
-                        if blocks is not None and self.engine.apps_failing():
-                            blocks = None  # better the normal sound than a missing app
+                        # A recording fails: better the normal sound than a missing app. But that has
+                        # every program in it, so whoever may not hear one waits a bit longer for a fix.
+                        raw, raw_all = self.engine.apps_failing(2), self.engine.apps_failing(10)
                         for out in outs:
-                            if out.app_mode and blocks is not None:
+                            if out.app_mode and blocks is not None and not (raw_all if out.excluded else raw):
                                 out.media.write(out.app_mix(blocks))
                             else:
                                 out.media.write(d)
@@ -464,9 +465,9 @@ class AppCaptureThread(Worker):
         self.stats = {"under": 0, "drop": 0, "reads": 0, "retries": 0}
         self.bad_since = time.time()  # None while every recording works
 
-    def failing(self):
+    def failing(self, seconds):
         """Broken for a while: people should get the normal sound instead."""
-        return self.bad_since is not None and time.time() - self.bad_since > 2
+        return self.bad_since is not None and time.time() - self.bad_since > seconds
 
     def run(self):
         recs, retry_at = {}, 0
@@ -522,19 +523,21 @@ class AppCaptureThread(Worker):
         return mix
 
 
-def app_gain(p, key):
+def app_gain(p, key, places):
+    """How loud this person hears a program. places: program -> who hears it, for the
+    programs that have their own spot (the Programs card); the rest follow the cards."""
     a = (p.get("apps") or {}).get(key) or {}
-    if a.get("on") is False:
+    if key in places:
+        if p.get("id") not in places[key]:
+            return 0.0
+    elif a.get("on") is False:
         return 0.0
     return (float(a.get("vol", 100)) / 100) ** 2
 
 
-def wants_app_mix(p, keys):
-    """True when this person turned an app off or changed its volume."""
-    for k, a in (p.get("apps") or {}).items():
-        if k in keys and (a.get("on") is False or int(a.get("vol", 100)) != 100):
-            return True
-    return False
+def wants_app_mix(p, keys, places):
+    """True when this person hears some program differently than the plain device sound."""
+    return any(app_gain(p, k, places) != 1 for k in keys)
 
 
 def play_block(player, block):
@@ -580,14 +583,15 @@ class OutputThread(Worker):
         self.comp_db = 0.0
         self.duck = 1.0
         self.app_mode = False
+        self.excluded = frozenset()  # programs that play somewhere else
         self.fx = Ring(2.0)
         self.was_ok = False
 
     def app_mix(self, blocks):
-        p = self.person()
+        p, places = self.person(), self.engine.places
         mix = np.zeros((BLOCK, 2), np.float32)
         for key, b in blocks.items():
-            g = app_gain(p, key)
+            g = app_gain(p, key, places)
             if g and b is not None:
                 mix += b * g
         return mix
@@ -781,6 +785,7 @@ class Engine:
         self.tests = {}  # person id -> time their Test mic ends
         self.apps = {}  # programs playing on the source: key -> {"name", "pids", "active"}
         self.app_captures = {}
+        self.places = {}  # program -> ids that hear it, for programs with their own spot
         self.call_cable = None  # {"id", "name", "mic"}: where the Discord mic mix goes
         self.devices = []  # speaker list from list_devices(), kept fresh by main.py
 
@@ -905,22 +910,40 @@ class Engine:
     @locked
     def set_apps(self, apps):
         """Called every couple of seconds with the programs that play on the source."""
+        if apps is None:  # Windows didn't answer: keep what we know
+            return
         if {k: sorted(v["pids"]) for k, v in apps.items()} != {k: sorted(v["pids"]) for k, v in self.apps.items()}:
             self.apps = apps
             if self.cfg:
                 self.apply(self.cfg)
         else:
             self.apps = apps
+            if self.cfg.get("programs") and self._places(self._all_people(self.cfg)) != self.places:
+                self.apply(self.cfg)  # a headset came or went
 
     def read_app_blocks(self):
         return {k: c.take() for k, c in list(self.app_captures.items())}
 
-    def apps_failing(self):
-        return any(c.failing() for c in list(self.app_captures.values()))
+    def apps_failing(self, seconds):
+        return any(c.failing(seconds) for c in list(self.app_captures.values()))
+
+    def _places(self, people):
+        """Who hears each program that has its own spot. Spots that can't play right now (card off,
+        headset gone) don't count; with none left the program plays the normal way, never nowhere."""
+        out = {}
+        if self.cfg.get("auto_route"):
+            for key, prog in (self.cfg.get("programs") or {}).items():
+                to = frozenset(pid for pid in prog.get("to") or [] if pid in people and pid in self.outputs
+                               and self.outputs[pid].status in ("ok", "starting") and people[pid].get("hear_media", True))
+                if to:
+                    out[key] = to
+        return out
 
     def _update_apps(self, running, people):
         keys = set(self.apps)
-        needed = running and appaudio.supported() and any(wants_app_mix(p, keys) for p in people.values())
+        self.places = places = self._places(people)
+        people = {pid: p for pid, p in people.items() if pid != "call"}  # the call only gets voices
+        needed = running and appaudio.supported() and any(wants_app_mix(p, keys, places) for p in people.values())
         for key in list(self.app_captures):
             c = self.app_captures[key]
             a = self.apps.get(key)
@@ -935,7 +958,11 @@ class Engine:
                     c.start()
         for pid, o in self.outputs.items():
             p = people.get(pid)
-            o.app_mode = bool(needed and p and wants_app_mix(p, keys))
+            excluded = frozenset(k for k, to in places.items() if k in keys and pid not in to)
+            o.app_mode = bool(needed and p and wants_app_mix(p, keys, places))
+            if excluded - o.excluded and o.app_mode:
+                o.media.clear()  # with a delay set, they'd still hear it for a moment
+            o.excluded = excluded
 
     def _wants_mic(self, p):
         """Open the mic when it's on or being tested, and while muted too so its
@@ -977,6 +1004,7 @@ class Engine:
     def status(self):
         st = {"source": None, "people": {}, "apps_supported": appaudio.supported(),
               "apps": {k: {"name": v["name"], "active": v["active"]} for k, v in self.apps.items()},
+              "places": {k: sorted(v) for k, v in self.places.items()},
               "app_recording": {k: c.status for k, c in list(self.app_captures.items())}}
         if self.source:
             st["source"] = {"status": self.source.status, "level": round(self.source.level, 3)}

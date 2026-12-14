@@ -74,7 +74,31 @@ def main_process(proc):
         return proc.pid
 
 
-_known = {}  # (device, pid) -> (key, exe, main process), or None for programs we don't list
+def _started_by(pid):
+    """Every process above this one: recording one of those includes this one too."""
+    try:
+        return frozenset(p.pid for p in psutil.Process(pid).parents())
+    except Exception:
+        return frozenset()
+
+
+def _untangle(apps, above, own=()):
+    """A game started from Steam is also in Steam's recording, so it would play twice. Record
+    only the game while Steam is quiet, and only Steam (game included) while both play. When one
+    of them has its own spot (own), the game's recording wins, so it can't end up with others."""
+    for key, a in apps.items():
+        for pid in list(a["pids"]):
+            for other, o in apps.items():
+                up = above.get(pid, frozenset()) & set(o["pids"])
+                if other == key or not up or pid not in a["pids"]:
+                    continue
+                if o["active"] and key not in own and other not in own:
+                    a["pids"].remove(pid)
+                else:
+                    o["pids"] = [x for x in o["pids"] if x not in up]
+
+
+_known = {}  # (device, pid) -> (key, exe, main process, what started it), or None for programs we don't list
 
 
 def _identify(dev_id, pid):
@@ -85,16 +109,18 @@ def _identify(dev_id, pid):
         exe = proc.name()
         key = app_key(exe)
         skip = key in HIDDEN or _is_watch_party(proc)
-        _known[at] = None if skip else (key, exe, main_process(proc))
+        main = None if skip else main_process(proc)
+        _known[at] = None if skip else (key, exe, main, _started_by(main))
     return _known[at]
 
 
-def list_apps(dev_id):
+def list_apps(dev_id, own=()):
     """Programs with a sound session on this device: {key: {"name", "pids", "active"}}.
-    "pids" are main processes: normally one per program."""
+    "pids" are main processes: normally one per program. None when Windows didn't answer.
+    own: programs with their own spot on the Programs card."""
     if AudioUtilities is None or not dev_id:
         return {}
-    apps, seen = {}, set()
+    apps, seen, above = {}, set(), {}
     try:
         dev = AudioUtilities.GetDeviceEnumerator().GetDevice(dev_id)
         mgr = dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
@@ -112,16 +138,17 @@ def list_apps(dev_id):
                 continue
             if known is None:
                 continue
-            key, exe, main = known
+            key, exe, main, above[main] = known
             a = apps.setdefault(key, {"name": app_name(key, c.GetDisplayName() or ""), "pids": [], "active": False})
             if main not in a["pids"]:
                 a["pids"].append(main)
             a["active"] = a["active"] or state == 1
+        _untangle(apps, above, own)
         for at in list(_known):  # closed: Windows may give its number to another program
             if at[0] == dev_id and at[1] not in seen:
                 _known.pop(at, None)
     except Exception:
-        return {}
+        return None
     return apps
 
 

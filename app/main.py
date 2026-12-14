@@ -88,6 +88,10 @@ def migrate(cfg):
     cfg["settings"].setdefault("remotes", False)       # phone remotes on the home network
     cfg.setdefault("call", {"on": False, "people": "all"})  # everyone's mics as one mic for Discord
     cfg.setdefault("auto_route", True)
+    # program -> {"name", "to": ["room" or person ids]}: programs with their own spot; empty = follows the cards
+    here = {p["id"] for p in cfg.get("people", []) if p.get("id")} | {"room"}
+    cfg["programs"] = {k: {"name": v.get("name") or k, "to": [x for x in v.get("to") or [] if x in here]}
+                       for k, v in (cfg.get("programs") or {}).items() if isinstance(v, dict)}
     cfg.setdefault("room", {"output": None, "volume": 100, "delay": 0, "mute": False})
     return cfg
 
@@ -117,6 +121,7 @@ class App:
         if self.route.pop("closing", None):
             self.save_route()
         self.closing = False
+        self.armed = False  # the sign-in check is set
         self.broken_since, self.broken_until = None, 0
         self.beat = time.time()  # the background checks still run
         self.guard = None
@@ -129,6 +134,7 @@ class App:
         self.closing_at = None
         self.recovered = time.strftime("%H:%M") if "--recovered" in sys.argv else None
         self.discord_listens = False
+        self.win_volumes = {}
         self.low_memory = False
         self.remote = remote.Remote(self, REMOTE_PORT, DATA_DIR)
         self.fill_room()
@@ -220,6 +226,9 @@ class App:
             if not want:
                 self.restore_route()
                 return
+            if not self.armed:  # also when the last copy was killed and left Windows on the silent device
+                rescue.arm()
+                self.armed = True
             now = devvol.default_outputs()
             cur = next((i for i in now if i and i != v["id"]), v["id"])  # both kinds of sound must come to the app
             if cur == v["id"] and not self.route.get("routed"):
@@ -272,12 +281,11 @@ class App:
     def take_route(self, restore):
         self.route = {"routed": True, "restore": restore}
         self.save_route()
-        rescue.arm()
 
     def check_discord(self):
         """Is Discord recording the app's own mic right now?"""
         cable = self.devices.get("call_cable")
-        self.discord_listens = bool(cable and (appaudio.list_apps(cable["mic"]["id"]).get("discord") or {}).get("active"))
+        self.discord_listens = bool(cable and ((appaudio.list_apps(cable["mic"]["id"]) or {}).get("discord") or {}).get("active"))
 
     def alerts(self):
         """Things that make people wonder why there's no sound, in plain words, with the fix."""
@@ -295,6 +303,19 @@ class App:
         if self.auto_active() and not self.destination():
             out.append({"id": "nobody", "kind": "warn",
                         "text": "The app has nowhere to play: no speakers or headsets that work are connected and switched on. Until then Windows plays the normal way."})
+        if self.auto_active():
+            names = {s["id"]: s["name"] for s in self.devices["speakers"]}
+            for d, vol in self.win_volumes.items():
+                mine = [p for p in self.players() if self.device_of(p) == d]
+                if d not in names or not mine:
+                    continue
+                if vol is not None and vol < 50 and any(not p.get("mute") and int(p.get("volume", 70)) >= 100 for p in mine):
+                    out.append({"id": "low:" + d, "kind": "warn", "do": "turn_up", "arg": d, "button": "Set to 70%",
+                                "text": f"Too quiet? Windows keeps {names[d]} at {vol}%, and the taskbar slider can't change that while the app runs."})
+                who = [p.get("name", "?") for p in mine if p is not self.config.get("room")]
+                if who and len(mine) > len(who) and not mine[0].get("mute"):
+                    out.append({"id": "double:" + d, "kind": "info",
+                                "text": f"{who[0]}'s card and the room both play on {names[d]}, so you hear everything twice. Switch one of them off or mute it."})
         if self.discord_listens:
             call = cfg.get("call") or {}
             who = call.get("people", "all")
@@ -328,6 +349,28 @@ class App:
     keys_event = None
     keys_armed = None
 
+    def players(self):
+        """Everything that plays sound now: the room speakers and the cards that are on."""
+        return [self.config.get("room") or {}] + [p for p in self.config.get("people", []) if not p.get("off")]
+
+    def device_of(self, p):
+        out = p.get("output") or {}
+        if p is self.config.get("room"):
+            out = self.room_spare() or out
+        return out.get("id")
+
+    def turn_up(self, dev_id):
+        """The "Turn up" button: Windows' own volume of a speaker or headset the app plays on."""
+        if any(self.device_of(p) == dev_id for p in self.players()):
+            devvol.set_volume(dev_id, 70)
+            self.win_volumes[dev_id] = 70
+
+    def check_volumes(self):
+        """Windows' own volume per device in use. Its slider in the taskbar moves the silent
+        device while the app runs, so a low one stays low without anyone seeing why."""
+        here = {s["id"] for s in self.devices["speakers"]}
+        self.win_volumes = {d: devvol.get(d).get("volume") for d in {self.device_of(p) for p in self.players()} if d in here}
+
     def volume_keys(self):
         with self.cfg_lock:
             self._volume_keys()
@@ -357,11 +400,16 @@ class App:
         if not p:
             return
         changed = False
+        # others on the very same speakers go along: else the keys seem to do nothing
+        both = [p] + [x for x in self.players() if x is not p and self.device_of(x) and self.device_of(x) == self.device_of(p)]
         if st["volume"] != 50:
-            p["volume"] = max(0, min(150, int(p.get("volume", 70)) + round((st["volume"] - 50) * 1.5)))
+            for x in both:
+                x["volume"] = max(0, min(150, int(x.get("volume", 70)) + round((st["volume"] - 50) * 1.5)))
             changed = True
         if st["mute"]:
-            p["mute"] = not p.get("mute")
+            mute = not p.get("mute")
+            for x in both:
+                x["mute"] = mute
             changed = True
         if changed:
             try:
@@ -384,6 +432,7 @@ class App:
             except Exception as e:
                 log("couldn't restore Windows output:", e)  # stays marked, so the guard or the next start does it
             self.route = self.load_route()
+            self.armed = False
 
     def load_config(self):
         try:
@@ -546,6 +595,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/closing":
                 APP.closing_at = time.time()
                 return self._send(200, {"ok": True})
+            if self.path == "/api/turn-up":
+                APP.turn_up(body.get("id"))
+                return self._send(200, {"ok": True})
             if self.path == "/api/sound-settings":
                 os.startfile("ms-settings:sound")
                 return self._send(200, {"ok": True})
@@ -697,11 +749,12 @@ def background_step(now, started, tick):
         if APP.refresh_devices():
             APP.apply()
         tick["dev"] = now
+        APP.check_volumes()
         left = memory_left()
         APP.low_memory = left < (2.0 if APP.low_memory else 1.2)
     if int(now) % 2 == 0:
         APP.route_tick()  # something switched Windows' output away: take it back
-        APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id")))
+        APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id"), set(APP.engine.places)))
         APP.check_works()
         APP.check_discord()
     stuck = APP.engine.replace_stuck()
