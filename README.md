@@ -33,6 +33,7 @@ Click **Check for updates** at the bottom of the panel, then **Install update**.
 ### Good to know
 
 - **Discord calls**: turn on *Discord mic* in the panel, then pick the input and output device it shows under Voice & Video in Discord. Everyone's mic goes into the call as one mic. Needs a virtual cable: the Steam Streaming Microphone that comes with Steam, or the free VB-CABLE.
+- **Your sound always comes back**: a tiny helper watches the app. If the app crashes or freezes, Windows gets its normal speakers back and the app starts again. After three crashes in ten minutes it stays closed. If the laptop itself went off while the app ran, the sound is put right once at the next sign-in. If the room speakers are unplugged, the room sound moves to other speakers until they're back.
 - **Away and guests**: the power button switches a card off: it turns grey and moves to the end, with no sound and no mic, and everything comes back when you switch it on. Guests have their own section that you can fold or drag up and down.
 - **Phone remotes**: click the phone button on a card and scan the QR code to control that person's sound from a phone on the same Wi-Fi. Nothing to install on the phone. Off by default. While on, the app listens on port 8795 of your home network; each code only works for one person, and the panel itself stays reachable from the laptop only. Windows may ask once: allow private networks.
 - **Echo filter** (per mic): takes the room speakers' sound back out of that mic.

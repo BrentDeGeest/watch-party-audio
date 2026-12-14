@@ -74,18 +74,19 @@ def main_process(proc):
         return proc.pid
 
 
-_known = {}  # pid -> (key, exe, main process), or None for programs we don't list
+_known = {}  # (device, pid) -> (key, exe, main process), or None for programs we don't list
 
 
-def _identify(pid):
+def _identify(dev_id, pid):
     """Looking a program up is slow and holds up the sound for a moment, so do it once."""
-    if pid not in _known:
+    at = (dev_id, pid)
+    if at not in _known:
         proc = psutil.Process(pid)
         exe = proc.name()
         key = app_key(exe)
         skip = key in HIDDEN or _is_watch_party(proc)
-        _known[pid] = None if skip else (key, exe, main_process(proc))
-    return _known[pid]
+        _known[at] = None if skip else (key, exe, main_process(proc))
+    return _known[at]
 
 
 def list_apps(dev_id):
@@ -106,7 +107,7 @@ def list_apps(dev_id):
                 continue
             seen.add(pid)
             try:
-                known = _identify(pid)
+                known = _identify(dev_id, pid)
             except Exception:
                 continue
             if known is None:
@@ -116,9 +117,9 @@ def list_apps(dev_id):
             if main not in a["pids"]:
                 a["pids"].append(main)
             a["active"] = a["active"] or state == 1
-        for pid in list(_known):  # closed: Windows may give its number to another program
-            if pid not in seen:
-                _known.pop(pid, None)
+        for at in list(_known):  # closed: Windows may give its number to another program
+            if at[0] == dev_id and at[1] not in seen:
+                _known.pop(at, None)
     except Exception:
         return {}
     return apps

@@ -27,6 +27,18 @@ def default_output_id():
         return None
 
 
+def default_outputs():
+    """What Windows plays on, for both kinds of sound (they can differ)."""
+    en = AudioUtilities.GetDeviceEnumerator()
+    ids = set()
+    for role in (ERole.eConsole, ERole.eMultimedia):
+        try:
+            ids.add(en.GetDefaultAudioEndpoint(0, role.value).GetId())
+        except Exception:
+            ids.add(None)
+    return ids
+
+
 def set_default_output(dev_id):
     """Make Windows play on this device (for apps and the system)."""
     if AudioUtilities is None:

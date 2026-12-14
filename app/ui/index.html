@@ -159,6 +159,12 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.3)}
 .section{color:var(--muted);font-size:12px;letter-spacing:.3px;margin-bottom:2px}
 .note{font-size:12.5px;border-radius:var(--r-sm);padding:7px 10px}
 .note.warn{background:var(--warn-bg);color:#e8c890}
+#alerts{display:flex;flex-direction:column;gap:8px;padding:0 22px}
+#alerts:not(:empty){padding-top:12px}
+#alerts .note{display:flex;align-items:center;gap:10px;font-size:13.5px;padding:9px 12px}
+#alerts .note span{flex:1}
+#alerts .note svg{flex:none}
+#alerts .note.info{color:var(--text)}
 .note.info{background:var(--card2);color:var(--muted)}
 .status{font-size:12px;color:var(--muted)}
 details summary{cursor:pointer;color:var(--muted);font-size:12.5px;list-style:none;display:flex;align-items:center;gap:6px;user-select:none}
@@ -221,6 +227,7 @@ dialog::backdrop{background:#000a}
   <button class="btn pill" id="running"></button>
 </header>
 <div id="srcNote" class="hidden" style="margin:12px 22px 0"></div>
+<div id="alerts" role="status"></div>
 <main><div class="grid" id="people"></div></main>
 <section id="guests">
   <div class="head"><button class="grip" id="guestGrip" title="Drag to move this section up or down" aria-label="Move the guests section"></button>
@@ -993,6 +1000,7 @@ function updateLive() {
   if (qs && qrFor) { const on = (remoteState.phones || []).includes(qrFor); qs.textContent = on ? "Phone connected" : "Waiting for a phone…"; qs.style.color = on ? "var(--accent)" : ""; }
 }
 
+let pollTimer = 0;
 async function poll() {
   try {
     const st = await (await fetch("/api/state")).json();
@@ -1015,11 +1023,30 @@ async function poll() {
     srcVol = st.source_volume || {};
     showSourceVolume(false);
     showUpdate(st.update, st.update_error);
+    showAlerts(st.alerts || []);
     connectionToasts();
     updateLive();
   } catch (e) {}
-  setTimeout(poll, 250);
+  clearTimeout(pollTimer); pollTimer = setTimeout(poll, document.hidden ? 3000 : 250);  // nobody looking: take it easy
 }
+document.addEventListener("visibilitychange", () => { if (!document.hidden && pollTimer) { clearTimeout(pollTimer); pollTimer = 0; poll(); } });
+
+// "Why is there no sound?" in plain words, with the fix next to it
+const hiddenAlerts = new Set(); let alertSig = "";
+function showAlerts(list) {
+  for (const id of [...hiddenAlerts]) if (!list.some(a => a.id === id)) hiddenAlerts.delete(id);  // solved: may show again next time
+  const now = list.filter(a => !hiddenAlerts.has(a.id)), sg = JSON.stringify(now);
+  if (sg === alertSig) return;
+  alertSig = sg;
+  $("alerts").innerHTML = now.map(a => `<div class="note ${a.kind === "warn" ? "warn" : "info"}">${icon(a.kind === "warn" ? "alert" : "vol")}<span>${esc(a.text)}</span>
+    ${a.do ? `<button class="btn" data-do="${esc(a.do)}">${esc(a.button)}</button>` : ""}
+    <button class="btn ghost" style="padding:4px" data-hide="${esc(a.id)}" title="Hide this" aria-label="Hide this message">${icon("x")}</button></div>`).join("");
+}
+$("alerts").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.hide) { hiddenAlerts.add(b.dataset.hide); alertSig = ""; b.closest(".note").remove(); }
+  if (b.dataset.do === "call") { cfg.call = {...(cfg.call || {people: "all"}), on: true}; save(); render(); }
+};
 
 function showUpdate(u, err) {
   if (err) { $("updMsg").textContent = ""; }

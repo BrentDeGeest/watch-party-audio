@@ -32,7 +32,19 @@ function Finish($code) {
     exit $code
 }
 function Stop-RunningApp {
-    try { Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/api/quit" -TimeoutSec 2 | Out-Null; Start-Sleep -Seconds 2 } catch {}
+    # The app and its guard first give Windows its speakers back; only then may their files go.
+    function Get-AppProcess($file) {
+        Get-CimInstance Win32_Process -Filter "Name like 'python%'" |
+            Where-Object { $_.CommandLine -and $_.CommandLine.Contains((Join-Path $Dest "app\$file")) }
+    }
+    try { Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$Port/api/quit" -TimeoutSec 5 | Out-Null } catch {}
+    for ($n = 0; $n -lt 60; $n++) {
+        $main = @(Get-AppProcess 'main.py'); $guard = @(Get-AppProcess 'guard.py')
+        if (-not $main -and -not $guard) { return }
+        if ($n -eq 30) { $main | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($main -or $guard) { throw 'Watch Party Audio is still running. Close it and try again.' }
 }
 
 Write-Host ''

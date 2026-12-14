@@ -12,17 +12,18 @@ speed by a tiny amount (well under 1%) to keep its buffer at the target size.
 That keeps a 3-hour movie in sync without crackles.
 """
 
+import functools
 import math
 import re
 import threading
 import time
 import warnings
 
+from rescue import is_virtual  # first: it also sets numpy to one thread
 import numpy as np
 import soundcard as sc
 import soundfix  # noqa: F401  (repairs soundcard)
 from soundcard.mediafoundation import _ffi
-from scipy import signal
 
 import appaudio
 import echo
@@ -32,14 +33,6 @@ warnings.filterwarnings("ignore", module="soundcard")
 SR = 48000          # sample rate for everything
 BLOCK = 480         # 10 ms per processing block
 MAX_DELAY_MS = 600
-
-VIRTUAL_HINTS = ("voicemeeter", "steam streaming", "cable", "virtual")
-
-
-def is_virtual(name):
-    n = name.lower()
-    return any(h in n for h in VIRTUAL_HINTS)
-
 
 def is_handsfree(name):
     # Bluetooth headsets in "phone call mode" show up with this in their name.
@@ -182,18 +175,64 @@ class Ring:
             self.n = 0
 
 
+def _highpass(f0):
+    w0 = 2 * math.pi * f0 / SR
+    c, alpha = math.cos(w0), math.sin(w0) / math.sqrt(2)
+    return [(1 + c) / 2, -(1 + c), (1 + c) / 2], [1 + alpha, -2 * c, 1 - alpha]
+
+
 def _peaking(f0, gain_db, q):
     a = 10 ** (gain_db / 40)
     w0 = 2 * math.pi * f0 / SR
     alpha = math.sin(w0) / (2 * q)
-    b = [1 + alpha * a, -2 * math.cos(w0), 1 - alpha * a]
-    den = [1 + alpha / a, -2 * math.cos(w0), 1 - alpha / a]
-    return signal.tf2sos(b, den)
+    return ([1 + alpha * a, -2 * math.cos(w0), 1 - alpha * a],
+            [1 + alpha / a, -2 * math.cos(w0), 1 - alpha / a])
+
+
+class BlockFilter:
+    """Runs filter steps over a 10 ms block with a few matrix multiplications, instead of
+    sample by sample: as quick as scipy's filter, without loading all of scipy for it."""
+
+    def __init__(self, *steps):
+        self.steps = [([b / den[0] for b in num], [a / den[0] for a in den]) for num, den in steps]
+        n, m = BLOCK // 4, 2 * len(steps)  # in four parts: that's the quickest
+        # what one click does: to the sound, and to the filter's memory after each sample
+        out, mem = self._run([1.0] + [0.0] * (n - 1), [0.0] * m)
+        row = np.arange(n)[:, None] - np.arange(n)
+        self.sound = np.where(row >= 0, np.array(out)[np.maximum(row, 0)], 0.0)
+        self.sound_to_mem = np.array(mem)[::-1].T.copy()
+        # what each bit of memory still does when no sound comes in
+        rest = [self._run([0.0] * n, [float(i == k) for i in range(m)]) for k in range(m)]
+        self.mem_to_sound = np.array([r[0] for r in rest]).T.copy()
+        self.mem = np.array([r[1][-1] for r in rest]).T.copy()
+
+    def _run(self, x, z):
+        out, mem = [], []
+        for v in x:
+            for i, (b, a) in enumerate(self.steps):
+                y = b[0] * v + z[2 * i]
+                z[2 * i] = b[1] * v - a[1] * y + z[2 * i + 1]
+                z[2 * i + 1] = b[2] * v - a[2] * y
+                v = y
+            out.append(v)
+            mem.append(list(z))
+        return out, mem
+
+    def start(self, channels=2):
+        return np.zeros((len(self.mem), channels))
+
+    def __call__(self, x, z):
+        out = np.empty(x.shape)
+        n = len(self.sound)
+        for i in range(0, len(x), n):
+            part = x[i:i + n].astype(np.float64)
+            out[i:i + n] = self.sound @ part + self.mem_to_sound @ z
+            z = self.sound_to_mem @ part + self.mem @ z
+        return out, z
 
 
 # Voice boost EQ: cut rumble below 120 Hz, lift the speech range around 2.5 kHz.
-VOICE_SOS = np.vstack([signal.butter(2, 120, "highpass", fs=SR, output="sos"),
-                       _peaking(2500, 5.0, 0.9)])
+VOICE_EQ = BlockFilter(_highpass(120), _peaking(2500, 5.0, 0.9))
 
 
 class Worker(threading.Thread):
@@ -202,6 +241,12 @@ class Worker(threading.Thread):
         self.engine = engine
         self.stop_flag = threading.Event()
         self.status = "starting"
+        self.beat = time.time()  # last time sound went through
+
+    def stuck(self):
+        """Says it works, but nothing has moved for a while (happens after sleep or a driver hiccup),
+        or the device never finished opening."""
+        return time.time() - self.beat > {"ok": 8, "starting": 25}.get(self.status, 1e9)
 
     def stop(self):
         self.stop_flag.set()
@@ -226,9 +271,10 @@ class SourceThread(Worker):
                     continue
                 mic = sc.get_microphone(spk.id, include_loopback=True)
                 with mic.recorder(samplerate=SR, channels=2, blocksize=BLOCK) as rec:
-                    self.status = "ok"
+                    self.beat, self.status = time.time(), "ok"
                     while not self.stop_flag.is_set():
                         d = rec.record(numframes=BLOCK).astype(np.float32, copy=False)
+                        self.beat = time.time()
                         if d.ndim == 1:
                             d = np.stack([d, d], 1)
                         elif d.shape[1] == 1:
@@ -330,9 +376,10 @@ class MicThread(Worker):
                     time.sleep(2)
                     continue
                 with mic.recorder(samplerate=SR, channels=1, blocksize=BLOCK) as rec:
-                    self.status = "ok"
+                    self.beat, self.status = time.time(), "ok"
                     while not self.stop_flag.is_set():
                         d = rec.record(numframes=BLOCK).astype(np.float32, copy=False)
+                        self.beat = time.time()
                         mono = d.mean(axis=1) if d.ndim == 2 else d
                         if len(mono) == BLOCK:
                             mono = self._clean(mono)
@@ -529,7 +576,7 @@ class OutputThread(Worker):
         self.fill = None
         self.opened_at = time.time()
         self.frac = 0.0
-        self.sos_state = np.zeros((VOICE_SOS.shape[0], 2, 2))
+        self.eq_state = VOICE_EQ.start()
         self.comp_db = 0.0
         self.duck = 1.0
         self.app_mode = False
@@ -569,7 +616,7 @@ class OutputThread(Worker):
                     time.sleep(2)
                     continue
                 with spk.player(samplerate=SR, channels=2, blocksize=self.blocksize) as player:
-                    self.status = "ok"
+                    self.beat, self.status = time.time(), "ok"
                     if not self.was_ok:  # headset (re)connected: little chime in it
                         self.was_ok = True
                         self.engine.play_fx(self.pid, "chime")
@@ -581,6 +628,7 @@ class OutputThread(Worker):
                         if self.pid == "room":
                             self.engine.echo_reference(block, "room")
                         play_block(player, block)
+                        self.beat = time.time()
             except Exception as e:
                 self.status = f"error: {e}"
                 self.was_ok = False
@@ -649,7 +697,7 @@ class OutputThread(Worker):
         mid = (x[:, 0] + x[:, 1]) * 0.5
         side = (x[:, 0] - x[:, 1]) * 0.5 * 0.55  # dialogue lives in the middle
         x = np.stack([mid + side, mid - side], 1)
-        x, self.sos_state = signal.sosfilt(VOICE_SOS, x, axis=0, zi=self.sos_state)
+        x, self.eq_state = VOICE_EQ(x, self.eq_state)
         # compressor: quiet parts up, explosions down
         rms = float(np.sqrt(np.mean(x ** 2))) + 1e-9
         lvl = 20 * math.log10(rms)
@@ -712,9 +760,20 @@ class CallThread(OutputThread):
         return (out * self.cable_gain).astype(np.float32)
 
 
+def locked(method):
+    """The whole method counts as one change, so it can't bring back older settings."""
+    @functools.wraps(method)
+    def run(self, *a):
+        with self.lock:
+            return method(self, *a)
+    return run
+
+
 class Engine:
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self.closed = False
+        self.replaced = []  # when stuck sound threads were swapped
         self.cfg = {"running": False, "people": [], "settings": {}}
         self.source = None
         self.outputs = {}
@@ -783,6 +842,8 @@ class Engine:
     # --- apply a new config from the UI ------------------------------------
     def apply(self, cfg):
         with self.lock:
+            if self.closed:
+                return
             self.cfg = cfg
             running = bool(cfg.get("running"))
             src = cfg.get("source") or {}
@@ -841,6 +902,7 @@ class Engine:
             o.fx.write(FX[kind])
 
     # --- sound per app -------------------------------------------------------
+    @locked
     def set_apps(self, apps):
         """Called every couple of seconds with the programs that play on the source."""
         if {k: sorted(v["pids"]) for k, v in apps.items()} != {k: sorted(v["pids"]) for k, v in self.apps.items()}:
@@ -887,6 +949,7 @@ class Engine:
     def testing(self, pid):
         return time.time() < self.tests.get(pid, 0)
 
+    @locked
     def test_mic(self, pid, seconds):
         p = self.person(pid)
         if not p:
@@ -903,6 +966,7 @@ class Engine:
         self.apply(self.cfg)
         return {"ok": True, "seconds": seconds}
 
+    @locked
     def expire_tests(self):
         done = [pid for pid, t in self.tests.items() if time.time() >= t]
         for pid in done:
@@ -934,5 +998,45 @@ class Engine:
         st["call"] = {"output": c.status if c else None, "level": round(c.level, 3) if c else 0}
         return st
 
+    def _drop_all(self):
+        with self.lock:
+            threads = ([self.source] if self.source else []) + [*self.outputs.values(), *self.mics.values(), *self.app_captures.values()]
+            self.source = None
+            self.outputs, self.mics, self.app_captures = {}, {}, {}
+        for t in threads:
+            t.stop()
+
+    def restart(self):
+        """Opens every device again, keeping all settings."""
+        with self.lock:
+            self._drop_all()
+            time.sleep(0.3)
+            self.apply(self.cfg)
+
+    def replace_stuck(self):
+        """Swaps sound threads that stand still for new ones. Returns their names."""
+        with self.lock:
+            names = []
+            if self.source and self.source.stuck():
+                self.source.stop()
+                names.append(self.source.name)
+                self.source = None
+            for group in (self.outputs, self.mics):
+                for pid in [k for k, t in group.items() if t.stuck()]:
+                    names.append(group[pid].name)
+                    group.pop(pid).stop()
+            if names:
+                now = time.time()
+                self.replaced = [t for t in self.replaced if now - t < 600] + [now]
+                self.apply(self.cfg)
+        return names
+
+    def works(self):
+        """Is the sound really coming in and going out somewhere?"""
+        outs = [o for k, o in list(self.outputs.items()) if k != "call"]
+        return bool(self.source and self.source.status == "ok" and any(o.status == "ok" for o in outs))
+
     def shutdown(self):
-        self.apply({"running": False, "people": [], "settings": {}})
+        with self.lock:
+            self.apply({"running": False, "people": [], "settings": {}})
+            self.closed = True

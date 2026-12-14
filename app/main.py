@@ -6,6 +6,7 @@ opened in an Edge app window. Closing the window stops the app.
 
 import copy
 import ctypes
+import faulthandler
 import json
 import os
 import shutil
@@ -16,6 +17,7 @@ import time
 import traceback
 import urllib.request
 import uuid
+import warnings
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -27,6 +29,7 @@ import devvol  # noqa: E402  (after engine: import order matters for Windows COM
 import appaudio  # noqa: E402
 import callcheck  # noqa: E402
 import remote  # noqa: E402
+import rescue  # noqa: E402
 import updater  # noqa: E402
 from version import APP_NAME, VERSION  # noqa: E402
 
@@ -38,11 +41,22 @@ CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 os.makedirs(DATA_DIR, exist_ok=True)
 
 if sys.stdout is None:  # started with pythonw: no console, so log to a file
-    sys.stdout = sys.stderr = open(os.path.join(DATA_DIR, "log.txt"), "a", encoding="utf-8", buffering=1)
+    LOG_PATH = os.path.join(DATA_DIR, "log.txt")
+    try:
+        if os.path.getsize(LOG_PATH) > 1_000_000:
+            os.replace(LOG_PATH, LOG_PATH + ".old")
+    except OSError:
+        pass
+    sys.stdout = sys.stderr = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
+try:
+    faulthandler.enable(sys.stderr)  # a hard crash leaves a trace of where it happened
+except Exception:
+    pass
+warnings.filterwarnings("ignore", module="pycaw")  # complains about every device, hides real problems
 
 
 def log(*a):
-    print(time.strftime("%H:%M:%S"), *a, flush=True)
+    print(time.strftime("%d-%m %H:%M:%S"), *a, flush=True)
 
 
 def new_person(n):
@@ -100,6 +114,12 @@ class App:
         self.cfg_lock = threading.RLock()
         self.rev = int(time.time() * 1000)  # goes up with every change, so panel and phones notice each other's
         self.route = self.load_route()
+        if self.route.pop("closing", None):
+            self.save_route()
+        self.closing = False
+        self.broken_since, self.broken_until = None, 0
+        self.beat = time.time()  # the background checks still run
+        self.guard = None
         self.refresh_devices()
         self.config = self.load_config()
         self.update_info = None
@@ -107,6 +127,9 @@ class App:
         self.route_error = None
         self.last_request = time.time()
         self.closing_at = None
+        self.recovered = time.strftime("%H:%M") if "--recovered" in sys.argv else None
+        self.discord_listens = False
+        self.low_memory = False
         self.remote = remote.Remote(self, REMOTE_PORT, DATA_DIR)
         self.fill_room()
         self.route_tick()
@@ -135,15 +158,10 @@ class App:
     # what Windows played on before, so it comes back on close, even after a crash.
 
     def load_route(self):
-        try:
-            with open(ROUTE_PATH, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return {}
+        return rescue.load(ROUTE_PATH)
 
     def save_route(self):
-        with open(ROUTE_PATH, "w", encoding="utf-8") as f:
-            json.dump(self.route, f)
+        rescue.save(ROUTE_PATH, self.route)
 
     def virtual(self):
         return eng.pick_virtual(self.devices["speakers"])
@@ -157,10 +175,24 @@ class App:
         if self.auto_active():
             v = self.virtual()
             cfg["source"] = {"id": v["id"], "name": v["name"]}
+            spare = self.room_spare()
+            if spare:
+                cfg["room"] = dict(cfg.get("room") or {}, output=spare)
         return cfg
 
+    def room_spare(self):
+        """The room speakers aren't connected (TV off or unplugged): other speakers to use until
+        they're back. None while all is well. Never someone's headset."""
+        room = (self.config.get("room") or {}).get("output") or {}
+        if not room.get("id") or any(s["id"] == room["id"] for s in self.devices["speakers"]):
+            return None
+        used = {(p.get("output") or {}).get("id") for p in self.config.get("people", []) if not p.get("off")}
+        s = rescue.pick_real(self.devices["speakers"], avoid=used, headsets=False)
+        return {"id": s["id"], "name": s["name"]} if s else None
+
     def apply(self):
-        self.engine.apply(self.effective())
+        with self.cfg_lock:  # so an older setting can't arrive after a newer one
+            self.engine.apply(self.effective())
 
     def fill_room(self):
         """First time in automatic mode: the room speakers become whatever Windows played on."""
@@ -180,19 +212,25 @@ class App:
 
     def route_tick(self):
         with self.route_lock:
+            if self.closing:
+                return
             v = self.virtual()
-            want = self.config.get("running") and self.config.get("auto_route") and v
+            # never take the sound when there's nowhere to send it
+            want = self.config.get("running") and self.config.get("auto_route") and v and self.destination()
             if not want:
                 self.restore_route()
                 return
-            cur = devvol.default_output_id()
+            now = devvol.default_outputs()
+            cur = next((i for i in now if i and i != v["id"]), v["id"])  # both kinds of sound must come to the app
+            if cur == v["id"] and not self.route.get("routed"):
+                # already there (after a crash, or the old speakers were gone): still ours to undo
+                self.take_route(self.route.get("last") or (self.config.get("room") or {}).get("output") or {})
             if cur and cur != v["id"]:
                 name = next((s["name"] for s in self.devices["speakers"] if s["id"] == cur), cur)
                 if not self.route.get("routed"):
                     # remember what Windows had before the app took over; later switches
                     # (like Bluetooth headphones connecting) don't replace it
-                    self.route = {"routed": True, "restore": {"id": cur, "name": name}}
-                    self.save_route()
+                    self.take_route({"id": cur, "name": name})
                 try:
                     devvol.set_default_output(v["id"])
                     self.route_error = None
@@ -200,6 +238,77 @@ class App:
                 except Exception as e:
                     self.route_error = f"Couldn't switch Windows' output: {e}"
                     log(self.route_error)
+
+    def close_soon(self):
+        """Closed on purpose: nothing may take the sound again, and the guard must not restart us."""
+        with self.route_lock:
+            if not self.closing:
+                self.closing = True
+                self.route["closing"] = True
+                self.save_route()
+
+    def check_works(self):
+        """Devices can be listed and still refuse to play (after sleep, a driver problem).
+        Then Windows gets its speakers back, and the app tries again a minute later."""
+        now = time.time()
+        if not self.route.get("routed") or self.engine.works():
+            self.broken_since = None
+            return
+        self.broken_since = self.broken_since or now
+        if now - self.broken_since > 25:
+            log("no device wants to play, giving the sound back for a minute")
+            self.broken_since, self.broken_until = None, now + 60
+            self.route_tick()
+
+    def destination(self):
+        """Is there any connected device the app would play on?"""
+        if time.time() < self.broken_until:
+            return False  # everything is connected but refuses to play: leave the sound to Windows for now
+        here = {s["id"] for s in self.devices["speakers"] if not rescue.is_virtual(s["name"])}
+        out = [(self.effective().get("room") or {}).get("output")]
+        out += [p.get("output") for p in self.config.get("people", []) if not p.get("off")]
+        return any((o or {}).get("id") in here for o in out)
+
+    def take_route(self, restore):
+        self.route = {"routed": True, "restore": restore}
+        self.save_route()
+        rescue.arm()
+
+    def check_discord(self):
+        """Is Discord recording the app's own mic right now?"""
+        cable = self.devices.get("call_cable")
+        self.discord_listens = bool(cable and (appaudio.list_apps(cable["mic"]["id"]).get("discord") or {}).get("active"))
+
+    def alerts(self):
+        """Things that make people wonder why there's no sound, in plain words, with the fix."""
+        out, cfg = [], self.config
+        people = [p for p in cfg.get("people", []) if not p.get("off")]
+        if self.recovered:
+            out.append({"id": "recovered", "kind": "info",
+                        "text": f"The app stopped unexpectedly at {self.recovered} and started itself again. Your sound is back."})
+        if not cfg.get("running"):
+            return out
+        spare, room = (self.room_spare() if self.auto_active() else None), cfg.get("room") or {}
+        if spare:
+            out.append({"id": "spare:" + spare["id"], "kind": "info",
+                        "text": f"{room['output']['name']} isn't connected, so the room sound plays on {spare['name']}. It moves back by itself."})
+        if self.auto_active() and not self.destination():
+            out.append({"id": "nobody", "kind": "warn",
+                        "text": "The app has nowhere to play: no speakers or headsets that work are connected and switched on. Until then Windows plays the normal way."})
+        if self.discord_listens:
+            call = cfg.get("call") or {}
+            who = call.get("people", "all")
+            if not call.get("on"):
+                out.append({"id": "call-off", "kind": "warn", "do": "call", "button": "Turn on Discord mic",
+                            "text": "Discord uses this app as its microphone, but Discord mic is off. Nobody in the call can hear you."})
+            elif not any(p.get("mic") and p.get("mic_on") and not self.mic_muted.get(p["id"])
+                         and (who == "all" or p["id"] in who) for p in people):
+                out.append({"id": "call-silent", "kind": "warn",
+                            "text": "Discord mic is on, but nobody in the call has a working mic. Check that their card and mic are on, and that the headset isn't muted."})
+        if self.low_memory:
+            out.append({"id": "memory", "kind": "warn",
+                        "text": "This laptop is almost out of memory, so sound can stutter or stop. Closing some browser tabs or big programs helps."})
+        return out
 
     def check_mics(self):
         """Headsets mute their own mic (a flipped-up arm, a button): Windows knows, so show it.
@@ -270,15 +379,11 @@ class App:
         with self.route_lock:
             if not self.route.get("routed"):
                 return
-            r = self.route.get("restore") or {}
             try:
-                if r.get("id"):
-                    devvol.set_default_output(r["id"])
-                    log(f"Windows output restored to {r.get('name')}")
+                log("Windows output restored to", rescue.give_back(DATA_DIR))
             except Exception as e:
-                log("couldn't restore Windows output:", e)
-            self.route = {"routed": False}
-            self.save_route()
+                log("couldn't restore Windows output:", e)  # stays marked, so the guard or the next start does it
+            self.route = self.load_route()
 
     def load_config(self):
         try:
@@ -350,6 +455,7 @@ class App:
                 "keys_event": self.keys_event,
                 "mic_muted": self.mic_muted,
                 "callcheck": self.callcheck.status(),
+                "alerts": self.alerts(),
                 "update": self.update_info, "update_error": self.update_error}
 
     def check_update(self):
@@ -388,6 +494,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._ok_host():
             return self._send(403, {"error": "forbidden"})
+        if self.path == "/api/alive":  # the guard asking: doesn't count as an open window
+            return self._send(200, {"ok": time.time() - APP.beat < 45})
         APP.last_request = time.time()
         APP.closing_at = None
         if self.path in ("/", "/index.html"):
@@ -451,6 +559,7 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Timer(0.5, shutdown).start()
                 return self._send(200, {"ok": True})
             if self.path == "/api/quit":
+                APP.close_soon()
                 threading.Timer(0.3, shutdown).start()
                 return self._send(200, {"ok": True})
         except Exception as e:
@@ -459,12 +568,24 @@ class Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not found"})
 
 
+class PanelServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exc_info()[1], ConnectionError):  # a closed window is not a problem
+            log(traceback.format_exc())
+
+
 SERVER = None
 
 
 def shutdown():
     log("shutting down")
+    stuck = threading.Timer(10, os._exit, (0,))  # the guard gives the sound back if this hangs
+    stuck.daemon = True
+    stuck.start()
     try:
+        APP.close_soon()
         APP.restore_route()
         APP.engine.shutdown()
     finally:
@@ -524,42 +645,107 @@ def already_running():
         return False
 
 
+class MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+        (n, ctypes.c_uint64) for n in ("phys", "phys_free", "commit", "commit_free", "virt", "virt_free", "ext")]
+
+
+def memory_left():
+    """GB programs can still ask Windows for (memory and swap file)."""
+    m = MEMORYSTATUSEX(size=ctypes.sizeof(MEMORYSTATUSEX))
+    ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m))
+    return m.commit_free / 2**30
+
+
+def start_guard():
+    try:
+        return subprocess.Popen([rescue.pythonw(), os.path.join(HERE, "guard.py"), str(os.getpid())]
+                         + [a for a in sys.argv if a == "--no-window"], cwd=DATA_DIR, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        log("couldn't start the guard:", e)
+
+
 def background():
-    last_dev, started = 0, time.time()
-    APP.check_update()
+    started = last = time.time()
+    guard_at = started
+    try:
+        APP.check_update()
+    except Exception:
+        log(traceback.format_exc())
+    tick = {"dev": 0.0}
     while True:
         time.sleep(1)
         now = time.time()
-        if now - last_dev > 4:
-            if APP.refresh_devices():
+        try:
+            if now - last > 20:  # the laptop slept: old sound streams often stay silent after that
+                log(f"woke up after {now - last:.0f} s, starting the sound again")
+                APP.refresh_devices()
                 APP.apply()
-            last_dev = now
-        if int(now) % 2 == 0:
-            APP.route_tick()  # something switched Windows' output away: take it back
-            APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id")))
-        APP.check_mics()
-        APP.volume_keys()
-        APP.engine.expire_tests()
-        # window closed (and not just reloaded): stop
-        # (not right after starting: that's the old version's window closing)
-        if APP.closing_at and now - started > 20 and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:
-            shutdown()
+                APP.engine.restart()
+            last = APP.beat = time.time()
+            if now - guard_at > 30 and (APP.guard is None or APP.guard.poll() is not None):
+                guard_at = now
+                APP.guard = start_guard()  # someone has to watch over us
+            background_step(now, started, tick)
+        except Exception:  # one bad moment must never end this loop
+            log(traceback.format_exc())
+
+
+def background_step(now, started, tick):
+    if now - tick["dev"] > 4:
+        if APP.refresh_devices():
+            APP.apply()
+        tick["dev"] = now
+        left = memory_left()
+        APP.low_memory = left < (2.0 if APP.low_memory else 1.2)
+    if int(now) % 2 == 0:
+        APP.route_tick()  # something switched Windows' output away: take it back
+        APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id")))
+        APP.check_works()
+        APP.check_discord()
+    stuck = APP.engine.replace_stuck()
+    if stuck:
+        log("sound stood still, started again:", ", ".join(stuck))
+        if len(APP.engine.replaced) > 6:
+            log("that keeps happening: starting the whole app again")
+            os._exit(71)  # the guard does the rest
+    APP.check_mics()
+    APP.volume_keys()
+    APP.engine.expire_tests()
+    # window closed (and not just reloaded): stop
+    # (not right after starting: that's the old version's window closing)
+    if APP.closing_at and now - started > 20 and now - APP.closing_at > 4 and APP.last_request <= APP.closing_at + 0.5:
+        shutdown()
 
 
 def main():
     global APP, SERVER
-    if already_running():
-        open_window(running=True)
+    one = rescue.OneCopy()
+    for _ in range(40):
+        if already_running():
+            open_window(running=True)
+            return
+        if one.take(500):  # waits while an older copy or its guard finishes
+            break
+    else:
+        log("another copy is stuck, not starting")
         return
     log(f"{APP_NAME} {VERSION} starting")
+    SERVER = PanelServer(("127.0.0.1", PORT), Handler)  # before touching the sound: this can fail
+    guard = start_guard()
     APP = App()
-    SERVER = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    APP.guard = guard
     threading.Thread(target=background, daemon=True).start()
     APP.callcheck.start()
-    if "--no-window" not in sys.argv:
+    if "--no-window" not in sys.argv and not (APP.recovered and panel_windows()):  # after a crash the old window still works
         open_window()
     SERVER.serve_forever()
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        log(traceback.format_exc())
+        os._exit(3)
