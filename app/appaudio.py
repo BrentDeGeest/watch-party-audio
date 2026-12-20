@@ -24,7 +24,7 @@ from comtypes import COMMETHOD, GUID, HRESULT, IUnknown, COMObject  # noqa: E402
 try:
     import psutil
     from comtypes import CLSCTX_ALL
-    from pycaw.pycaw import AudioUtilities, IAudioSessionControl2, IAudioSessionManager2
+    from pycaw.pycaw import AudioUtilities, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume
 except Exception:  # pycaw missing: no app list
     AudioUtilities = None
 
@@ -134,19 +134,44 @@ def _identify(dev_id, pid):
     return _known[at]
 
 
+def _sessions(dev_id):
+    dev = AudioUtilities.GetDeviceEnumerator().GetDevice(dev_id)
+    mgr = dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
+    en = mgr.GetSessionEnumerator()
+    return [en.GetSession(i) for i in range(en.GetCount())]
+
+
+def set_mixer(dev_id, key, volume):
+    """Moves a program's own slider in the Windows volume mixer (it turns the program down
+    for everyone, before the app gets the sound). Returns how many sessions it moved."""
+    moved = 0
+    for s in _sessions(dev_id):
+        c = s.QueryInterface(IAudioSessionControl2)
+        pid = c.GetProcessId()
+        try:
+            known = pid and c.GetState() != 2 and _identify(dev_id, pid)
+        except Exception:
+            continue
+        if known and known[0] == key:
+            v = s.QueryInterface(ISimpleAudioVolume)
+            v.SetMasterVolume(max(0.0, min(1.0, volume / 100)), None)
+            if volume > 0:  # turning it up means you want to hear it
+                v.SetMute(0, None)
+            moved += 1
+    return moved
+
+
 def list_apps(dev_id, own=()):
     """Programs with a sound session on this device: {key: {"name", "pids", "active"}}.
     "pids" are main processes: normally one per program. None when Windows didn't answer.
+    "mixer": the program's slider in the Windows volume mixer, 0-100 (0 when muted there).
     own: programs with their own spot on the Programs card."""
     if AudioUtilities is None or not dev_id:
         return {}
     apps, seen, above = {}, set(), {}
     try:
-        dev = AudioUtilities.GetDeviceEnumerator().GetDevice(dev_id)
-        mgr = dev.Activate(IAudioSessionManager2._iid_, CLSCTX_ALL, None).QueryInterface(IAudioSessionManager2)
-        en = mgr.GetSessionEnumerator()
-        for i in range(en.GetCount()):
-            c = en.GetSession(i).QueryInterface(IAudioSessionControl2)
+        for s in _sessions(dev_id):
+            c = s.QueryInterface(IAudioSessionControl2)
             pid = c.GetProcessId()
             state = c.GetState()  # 0 inactive, 1 playing, 2 expired
             if not pid or state == 2 or pid == os.getpid():
@@ -163,6 +188,12 @@ def list_apps(dev_id, own=()):
             if main not in a["pids"]:
                 a["pids"].append(main)
             a["active"] = a["active"] or state == 1
+            try:
+                v = s.QueryInterface(ISimpleAudioVolume)
+                level = 0 if v.GetMute() else round(v.GetMasterVolume() * 100)
+                a["mixer"] = max(a.get("mixer", 0), level)
+            except Exception:
+                pass
         _untangle(apps, above, own)
         for at in list(_known):  # closed: Windows may give its number to another program
             if at[0] == dev_id and at[1] not in seen:

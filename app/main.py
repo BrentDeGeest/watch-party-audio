@@ -604,6 +604,15 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/closing":
                 APP.closing_at = time.time()
                 return self._send(200, {"ok": True})
+            if self.path == "/api/mixer":
+                src = (APP.effective().get("source") or {}).get("id")
+                key, vol = str(body.get("key")), max(0, min(100, int(body.get("volume", 100))))
+                if not src or key not in APP.engine.apps:
+                    return self._send(400, {"error": "unknown program"})
+                if not appaudio.set_mixer(src, key, vol):
+                    return self._send(409, {"error": "Windows doesn't list that program right now"})
+                APP.engine.apps[key]["mixer"] = vol  # shows right away; the next look at Windows confirms it
+                return self._send(200, {"ok": True})
             if self.path == "/api/turn-up":
                 APP.turn_up(body.get("id"))
                 return self._send(200, {"ok": True})
@@ -761,9 +770,10 @@ def background_step(now, started, tick):
         APP.check_volumes()
         left = memory_left()
         APP.low_memory = left < (2.0 if APP.low_memory else 1.2)
+    # every second, so a slider moved in the Windows volume mixer shows up in the panel quickly
+    APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id"), set(APP.engine.places)))
     if int(now) % 2 == 0:
         APP.route_tick()  # something switched Windows' output away: take it back
-        APP.engine.set_apps(appaudio.list_apps((APP.effective().get("source") or {}).get("id"), set(APP.engine.places)))
         APP.check_works()
         APP.check_discord()
     stuck = APP.engine.replace_stuck()

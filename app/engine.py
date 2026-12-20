@@ -473,6 +473,8 @@ class AppCaptureThread(Worker):
 
     def run(self):
         recs, retry_at = {}, 0
+        if not self.pids:  # all its sound is in another program's recording (Steam and its game): nothing to wait for
+            self.status, self.bad_since = "ok", None
         try:
             while not self.stop_flag.is_set():
                 if len(recs) < len(self.pids) and time.time() >= retry_at:
@@ -1008,7 +1010,7 @@ class Engine:
 
     def status(self):
         st = {"source": None, "people": {}, "apps_supported": appaudio.supported(),
-              "apps": {k: {"name": v["name"], "active": v["active"]} for k, v in self.apps.items()},
+              "apps": {k: {"name": v["name"], "active": v["active"], "mixer": v.get("mixer")} for k, v in self.apps.items()},
               "places": {k: sorted(v) for k, v in self.places.items()},
               "app_recording": {k: c.status for k, c in list(self.app_captures.items())}}
         if self.source:

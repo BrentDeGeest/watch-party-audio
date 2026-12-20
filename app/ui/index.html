@@ -166,10 +166,12 @@ input[type=range]:active::-webkit-slider-thumb{transform:scale(1.3)}
 #alerts .note svg{flex:none}
 #alerts .note.info{color:var(--text)}
 #progCard{grid-column:1/-1}
-.prog{display:grid;grid-template-columns:150px 1fr;gap:4px 12px;align-items:center;border-top:1px solid var(--line);padding-top:10px}
+.prog{display:grid;grid-template-columns:150px 1fr 190px;gap:4px 12px;align-items:center;border-top:1px solid var(--line);padding-top:10px}
+.prog .mix{display:flex;align-items:center;gap:8px}.prog .mix input{flex:1;min-width:0}.prog .mix span{width:38px;text-align:right;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.prog .mix.low span{color:var(--warn)}
 .prog .pn{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.prog .why{grid-column:2}.prog .why:empty{display:none}
-@media(max-width:620px){.prog{grid-template-columns:1fr}.prog .why{grid-column:1}}
+.prog .why{grid-column:2/4}.prog .why:empty{display:none}
+@media(max-width:760px){.prog{grid-template-columns:1fr}.prog .why{grid-column:1}}
 .note.info{background:var(--card2);color:var(--muted)}
 .status{font-size:12px;color:var(--muted)}
 details summary{cursor:pointer;color:var(--muted);font-size:12.5px;list-style:none;display:flex;align-items:center;gap:6px;user-select:none}
@@ -319,7 +321,8 @@ async function flush() {
   } catch (e) { base = before; }
   saving = false;
 }
-function save() { clearTimeout(saveTimer); saveTimer = setTimeout(flush, 120); }
+// while a slider moves: send every 40 ms, not only once it stands still
+function save() { if (!saveTimer) saveTimer = setTimeout(flush, 40); }
 addEventListener("pointerdown", e => { sliding = e.target.type === "range"; });
 for (const ev of ["pointerup", "pointercancel"]) addEventListener(ev, () => { sliding = false; });
 // little sounds: played by the app into that person's own headphones
@@ -440,20 +443,43 @@ function programsCard() {
   const spots = ["room", ...shown(cfg.people).filter(p => !(p.guest && p.off) || chosen.some(k => progTo(k).includes(p.id))).map(p => p.id)];
   return `<div class="card" id="progCard">
     <div class="head"><div class="av" style="background:var(--card2);color:var(--muted)">${icon("apps")}</div>
-      <div class="who"><span style="font-weight:600;font-size:15px">Programs</span><span class="status">Choose where a program plays. Normal follows the cards below</span></div>
+      <div class="who"><span style="font-weight:600;font-size:15px">Programs</span><span class="status">Where and how loud a program plays. The sliders are the same as the Windows volume mixer</span></div>
       <button class="fold" id="progFold" aria-expanded="${!small}" title="${small ? "Show all programs" : "Show only programs with their own spot"}" aria-label="Show all programs or fewer">${icon("down")}</button></div>
     ${list.map(k => { const to = progTo(k); return `<div class="prog" data-prog="${esc(k)}"><span class="pn" title="${esc(progName(k))}">${esc(progName(k))}</span>
       <div class="chips"><button class="btn pill ${to.length ? "" : "is-on"}" data-spot="" aria-pressed="${!to.length}">Normal</button>${spots.map(id => {
         const off = id !== "room" && (person(id) || {}).off, on = to.includes(id);
         return `<button class="btn pill ${on ? "is-on" : ""}" data-spot="${esc(id)}" aria-pressed="${on}" ${off ? `style="opacity:.55" title="${esc(spotName(id))} is switched off"` : ""}>${esc(spotName(id))}</button>`; }).join("")}</div>
-      <span class="status why">${esc(progNote(k))}</span></div>`; }).join("")}
+      ${mixRow(k)}<span class="status why">${esc(progNote(k))}</span></div>`; }).join("")}
   </div>`;
 }
+// the program's own slider in the Windows volume mixer: the same volume, both ways
+const mixOf = k => (apps[k] || {}).mixer;
+function mixRow(k) {
+  const v = mixOf(k);
+  return v == null ? "<span></span>" : `<div class="mix ${v < 30 ? "low" : ""}" title="Same as ${esc(progName(k))} in the Windows volume mixer: turns it down for everyone. The sliders on each card come on top"><input type="range" min="0" max="100" step="1" value="${v}" data-mix="${esc(k)}" aria-label="${esc(progName(k))} volume for everyone"><span>${v}%</span></div>`;
+}
+let mixAt = {}, mixSend = {};
 function updatePrograms() {
   for (const r of document.querySelectorAll("#progCard .prog")) {
-    const w = r.querySelector(".why"), t = progNote(r.dataset.prog); if (w.textContent !== t) w.textContent = t;
+    const k = r.dataset.prog, w = r.querySelector(".why"), t = progNote(k); if (w.textContent !== t) w.textContent = t;
+    const el = r.querySelector("[data-mix]"), v = mixOf(k);
+    if (el && v != null && !sliding && !mixSend[k] && Date.now() - (mixAt[k] || 0) > 1500 && +el.value !== v) {
+      el.value = v; fillRange(el); el.nextElementSibling.textContent = v + "%"; el.parentElement.classList.toggle("low", v < 30);
+    }
   }
 }
+document.addEventListener("input", e => {
+  const k = e.target.dataset.mix; if (k == null) return;
+  const v = +e.target.value; mixAt[k] = Date.now();
+  e.target.nextElementSibling.textContent = v + "%"; e.target.parentElement.classList.toggle("low", v < 30);
+  if (apps[k]) apps[k].mixer = v;
+  if (mixSend[k]) { mixSend[k].v = v; return; }  // at most every 40 ms per program
+  mixSend[k] = {v};
+  const go = async () => { const s = mixSend[k]; const sent = s.v;
+    try { await fetch("/api/mixer", {method: "POST", body: JSON.stringify({key: k, volume: sent})}); } catch (x) {}
+    if (s.v !== sent) setTimeout(go, 40); else mixSend[k] = null; };
+  setTimeout(go, 0);
+});
 let callSig = "";
 function updateCall() {
   const w = $("callWarn"); if (!w) return;
