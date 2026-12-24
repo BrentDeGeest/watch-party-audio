@@ -291,6 +291,15 @@ class App:
         self.route = {"routed": True, "restore": restore}
         self.save_route()
 
+    def set_mixer(self, key, volume):
+        """A program's slider in the Windows volume mixer, moved from the panel or a phone."""
+        src, vol, a = (self.effective().get("source") or {}).get("id"), max(0, min(100, int(volume))), self.engine.apps.get(key)
+        if not src or a is None:
+            raise KeyError("unknown program")
+        if not appaudio.set_mixer(src, key, vol):
+            raise LookupError("Windows doesn't list that program right now")
+        a["mixer"] = vol  # shows right away; the next look at Windows confirms it
+
     def check_discord(self):
         """Is Discord recording the app's own mic right now?"""
         cable = self.devices.get("call_cable")
@@ -605,13 +614,12 @@ class Handler(BaseHTTPRequestHandler):
                 APP.closing_at = time.time()
                 return self._send(200, {"ok": True})
             if self.path == "/api/mixer":
-                src = (APP.effective().get("source") or {}).get("id")
-                key, vol = str(body.get("key")), max(0, min(100, int(body.get("volume", 100))))
-                if not src or key not in APP.engine.apps:
+                try:
+                    APP.set_mixer(str(body.get("key")), body.get("volume", 100))
+                except KeyError:
                     return self._send(400, {"error": "unknown program"})
-                if not appaudio.set_mixer(src, key, vol):
-                    return self._send(409, {"error": "Windows doesn't list that program right now"})
-                APP.engine.apps[key]["mixer"] = vol  # shows right away; the next look at Windows confirms it
+                except LookupError as e:
+                    return self._send(409, {"error": str(e)})
                 return self._send(200, {"ok": True})
             if self.path == "/api/turn-up":
                 APP.turn_up(body.get("id"))

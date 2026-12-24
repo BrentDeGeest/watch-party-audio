@@ -1,7 +1,8 @@
 """Phone remotes: a small web page for phones on the same Wi-Fi.
 
 Each person gets their own secret link (the QR code on their card). That link can
-only see and change that person's own sound. The laptop's control panel itself
+only see and change that person's own sound and place in the Discord call, plus the
+volume of the room speakers and of each program (not for guests). The laptop's control panel itself
 stays reachable from this laptop only; this is a separate little server that only
 runs while "Phone remotes" is on.
 """
@@ -228,7 +229,10 @@ class Remote:
                    "talking": bool(st["people"].get(o["id"], {}).get("talking") and o.get("mic_on"))}
                   for o in cfg["people"] if o["id"] != pid and not (o.get("guest") and o.get("off"))]
         apps = [{"key": k, "name": a["name"], "on": (p["apps"].get(k) or {}).get("on") is not False,
-                 "vol": (p["apps"].get(k) or {}).get("vol", 100)} for k, a in st["apps"].items()] if st["apps_supported"] else []
+                 "vol": (p["apps"].get(k) or {}).get("vol", 100), "mix": a.get("mixer"),
+                 "spot": None if k not in st["places"] else "here" if pid in st["places"][k] else "away"}
+                for k, a in st["apps"].items()] if st["apps_supported"] else []
+        room = cfg.get("room") or {}
         return {"rev": self.app.rev, "running": bool(cfg.get("running")), "theme": cfg["settings"].get("theme", "calm"),
                 "index": [o["id"] for o in cfg["people"]].index(pid), "name": p["name"],
                 "me": {k: p.get(k) for k in FIELDS}, "device": (p.get("output") or {}).get("name"),
@@ -237,9 +241,58 @@ class Remote:
                 "output_was": self.was_phone(p, "output"), "mic_was": self.was_phone(p, "mic"),
                 "has_mic": bool(p.get("mic")), "mic_muted": bool(self.app.mic_muted.get(pid)),
                 "ok": mine.get("output") == "ok", "level": mine.get("level", 0), "mic_db": mine.get("mic_db"),
-                "talking": bool(mine.get("talking")), "apps": apps, "people": others}
+                "talking": bool(mine.get("talking")), "testing": bool(mine.get("testing")), "apps": apps, "people": others,
+                "hear_all": p["hear_voices"] == "all", "call": self.call_view(pid, st), "devices": self.choices(pid),
+                "output_id": (p.get("output") or {}).get("id") or "", "mic_id": (p.get("mic") or {}).get("id") or "",
+                "mic_name": (p.get("mic") or {}).get("name"), "shared": not p.get("guest"),
+                "room": {"volume": room.get("volume", 100), "mute": bool(room.get("mute")), "name": (room.get("output") or {}).get("name")}
+                if self.app.auto_active() and room.get("output") and not p.get("guest") else None}
+
+    def in_call(self):
+        """Ids of who is picked for the Discord call, whether or not it's on."""
+        who, ids = (self.app.config.get("call") or {}).get("people", "all"), [p["id"] for p in self.app.config["people"]]
+        return ids if who == "all" else [i for i in ids if i in who]
+
+    def call_view(self, pid, st):
+        cfg = self.app.config
+        if not self.app.devices.get("call_cable"):
+            return None
+        on, who = bool((cfg.get("call") or {}).get("on")), self.in_call()
+        return {"in": on and pid in who, "discord": bool(self.app.discord_listens), "level": st["call"]["level"] if on else 0,
+                "with": [p["name"] for p in cfg["people"] if on and p["id"] in who and p["id"] != pid
+                         and not p.get("off") and p.get("mic") and p.get("mic_on")]}
+
+    def choices(self, pid):
+        """Headphones and mics to pick from. Never a virtual device (it could end up in the call), and
+        never a mic that's on someone else's card: a phone could put that person in the call."""
+        d, src = self.app.devices, (self.app.effective().get("source") or {}).get("id")
+        cable = d.get("call_cable") or {}
+        own = {src, cable.get("id"), (cable.get("mic") or {}).get("id")}
+        taken = {(p.get("mic") or {}).get("id") for p in self.app.config["people"] if p["id"] != pid}
+        taken.discard((self.app.person(pid).get("mic") or {}).get("id"))  # shared on the laptop: that's fine
+        return {"output": [{"id": s["id"], "name": s["name"]} for s in d["speakers"] if s["id"] not in own and not s["handsfree"] and not s.get("virtual")],
+                "mic": [{"id": m["id"], "name": m["name"] + (" (phone-call quality)" if m["handsfree"] else "")}
+                        for m in d["mics"] if m["id"] not in own | taken]}
+
+    def call_sets(self, pid, join):
+        """Joining also turns your mic on. When the Discord mic was off, only you go in: a phone
+        must never put someone else's mic in a call."""
+        me, on, who = self.app.person(pid), bool((self.app.config.get("call") or {}).get("on")), self.in_call()
+        if join:
+            if not me.get("mic"):
+                raise ValueError("pick a mic first")
+            who = (who if on else [])
+            return [[["call", "people"], who if pid in who else who + [pid]], [["call", "on"], True], [["people", pid, "mic_on"], True]]
+        if not on:
+            return []
+        who = [i for i in who if i != pid]
+        return [[["call", "people"], who], [["call", "on"], bool(who)]]
 
     def change(self, pid, body):
+        with self.app.cfg_lock:  # two phones at once: neither may undo the other
+            self._change(pid, body)
+
+    def _change(self, pid, body):
         k, v = body.get("k"), body.get("v")
         base = ["people", pid]
         if self.app.person(pid).get("off") and k != "off":
@@ -252,6 +305,31 @@ class Remote:
             if k == "mic_on" and not self.app.person(pid).get("mic"):
                 raise ValueError("no mic picked")
             sets = [[base + [k], FIELDS[k](v)]]
+        elif k == "call":
+            sets = self.call_sets(pid, bool(v))
+            if not sets:
+                return
+        elif k == "test_mic":
+            done = self.app.engine.test_mic(pid, 5.0)
+            if not done["ok"]:
+                raise ValueError(done["error"])
+            return
+        elif k in ("output", "mic"):
+            pick = next((d for d in self.app.devices["speakers" if k == "output" else "mics"] if d["id"] == v), None)
+            if v and (not pick or v not in [d["id"] for d in self.choices(pid)[k]]):
+                raise ValueError("that device isn't connected")
+            sets = [[base + [k], {"id": pick["id"], "name": pick["name"]} if pick else None]]
+            if k == "mic" and not pick:
+                sets += [[base + ["mic_on"], False]]
+        elif k == "hear_all":
+            sets = [[base + ["hear_voices"], "all" if v else []]]
+        elif k in ("room_volume", "room_on", "mixer"):
+            if self.app.person(pid).get("guest"):
+                raise ValueError("guests can't change that")
+            if k == "mixer":
+                self.app.set_mixer(str(body.get("id")), v)
+                return
+            sets = [[["room", "volume"], _num(0, 150)(v)] if k == "room_volume" else [["room", "mute"], not v]]
         elif k in ("app_on", "app_vol"):
             key = str(body.get("id"))
             if key not in self.app.engine.apps:
@@ -272,8 +350,8 @@ class Remote:
         else:
             raise ValueError("phones can't change that")
         self.app.patch({"set": sets})
-        if k in ("mute", "mic_on"):
-            on = bool(v) if k == "mic_on" else not v
+        if k in ("mute", "mic_on", "call"):
+            on = not v if k == "mute" else bool(v)
             self.app.engine.play_fx(pid, "on" if on else "off")
 
 

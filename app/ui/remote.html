@@ -71,6 +71,14 @@ button:active{transform:scale(.95)}
 .help h2{font-size:17px;font-weight:600;margin:0}.help ol{margin:0;padding-left:22px}.help li+li{margin-top:6px}
 .help .go{display:flex;gap:10px}.help .go button{flex:1;border:1px solid var(--line);border-radius:20px;padding:11px 8px;background:var(--card2)}
 .help .go .on{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
+.call{display:flex;align-items:center;gap:12px;width:100%;background:var(--card2);border:1px solid var(--line);border-radius:var(--r-sm);padding:13px 16px;font-size:15px;text-align:left;transition:background .2s,border-color .2s,color .2s,transform .12s var(--spring)}
+.call.on{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
+.pick{display:grid;gap:5px;font-size:13px;color:var(--muted)}.pick+.pick{margin-top:12px}
+.pick select{font:inherit;font-size:16px;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:var(--r-sm);padding:11px 12px;width:100%;min-width:0;text-overflow:ellipsis}
+.pick option{background:var(--card2);color:var(--text)}
+.pill{background:var(--card2);border:1px solid var(--line);border-radius:20px;padding:9px 16px;font-size:14px;color:var(--muted)}
+.pill.on{background:var(--on-bg);border-color:var(--on);color:var(--on-fg)}
+.row.plain{grid-template-columns:1fr}
 .hidden{display:none!important}
 .gone main{opacity:.35;pointer-events:none}
 main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
@@ -85,6 +93,7 @@ main{display:flex;flex-direction:column;gap:14px;transition:opacity .3s}
   <symbol id="i-mute" viewBox="0 0 24 24"><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5l-3.5 -4.5"/><path d="M16 10l4 4m0 -4l-4 4"/></symbol>
   <symbol id="i-power" viewBox="0 0 24 24"><path d="M7 6a7.75 7.75 0 1 0 10 0"/><path d="M12 4v8"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M11 4h2"/><path d="M12 17v.01"/></symbol>
+  <symbol id="i-head" viewBox="0 0 24 24"><path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="4" y="13" width="4" height="7" rx="1.5"/><rect x="16" y="13" width="4" height="7" rx="1.5"/></symbol>
   <symbol id="i-talk" viewBox="0 0 24 24"><path d="M3 20l1.3 -3.9a9 8 0 1 1 3.4 2.9l-4.7 1"/><path d="M8 12h.01M12 12h.01M16 12h.01"/></symbol>
 </svg>
 <header><div class="av" id="av"></div><div style="flex:1;min-width:0"><h1 id="name">Connecting…</h1><div class="sub" id="sub"></div></div><button class="power hidden" id="power" aria-label="Turn my card on or off"><svg class="i" aria-hidden="true"><use href="#i-power"/></svg></button></header>
@@ -97,7 +106,7 @@ const $ = id => document.getElementById(id), api = location.pathname.replace(/\/
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`;
 const THEMES = [["calm", "#6fb5a6"], ["pale", "#c9dced"], ["puff", "#ff9ccb"], ["soda", "#7ee8c8"], ["grape", "#b99cff"], ["sunset", "#ffb07a"]];
-let st = null, sig = "", touched = {}, queue = new Map(), sending = false, gone = false;
+let st = null, sig = "", touched = {}, queue = new Map(), sending = false, flying = "", held = "", gone = false;
 let myTheme = null; try { myTheme = localStorage.wpaTheme; } catch (e) {}
 
 function theme(t) {
@@ -118,16 +127,20 @@ function send(k, v, id) {
 async function pump() {
   if (sending || !queue.size) return;
   sending = true;
-  const [key, c] = queue.entries().next().value; queue.delete(key);
+  const [key, c] = queue.entries().next().value; queue.delete(key); flying = key;
   try {
     const r = await fetch(api + "/set", {method: "POST", body: JSON.stringify(c)});
     if (!r.ok) touched[key] = 0;
   } catch (e) { touched[key] = 0; }
-  sending = false;
+  sending = false; flying = "";
   setTimeout(pump, 30);
 }
-const fresh = (k, id) => Date.now() - (touched[k + "|" + (id ?? "")] || 0) < 1200;  // just changed here: don't jump back
+// just changed here, still being sent, or a finger is on it: don't jump back
+const fresh = (k, id) => { const key = k + "|" + (id ?? ""); return held === key || flying === key || queue.has(key) || Date.now() - (touched[key] || 0) < 1200; };
+document.addEventListener("pointerdown", e => { const d = e.target.dataset; if (d && d.r) held = d.r + "|" + (d.id || ""); });
+for (const ev of ["pointerup", "pointercancel", "touchend", "touchcancel"]) document.addEventListener(ev, e => { if (ev !== "pointercancel" || e.pointerType === "mouse") { if (held) touched[held] = Date.now(); held = ""; } });
 
+const mixRow = a => `<div class="row plain"><div><div class="n"><span>${esc(a.name)}</span><span data-m="${esc(a.key)}"></span></div><input type="range" min="0" max="100" data-r="mixer" data-id="${esc(a.key)}" aria-label="${esc(a.name)} volume for everyone"></div></div>`;
 const row = (kOn, kVol, id, name, child) => `<div class="row ${child ? "child" : ""}" data-row="${kOn}|${esc(id ?? "")}">
   <button class="sw" data-sw="${kOn}" data-id="${esc(id ?? "")}" aria-label="Hear ${esc(name)}"></button>
   <div><div class="n"><span>${esc(name)}</span><span data-o></span></div><input type="range" min="0" max="150" data-r="${kVol}" data-id="${esc(id ?? "")}" aria-label="${esc(name)} volume"></div></div>`;
@@ -136,16 +149,21 @@ function build() {
   $("main").innerHTML = `
   <div class="card"><div class="t"><span>My volume</span><b id="volOut"></b></div><input type="range" min="0" max="150" data-r="volume" aria-label="My volume"><div class="meter"><i id="level"></i></div></div>
   <div class="big"><button id="mute"></button><button id="mic"></button><button id="boost"></button></div>
+  ${st.call ? `<div class="card"><div class="t"><span>Discord call</span></div><button class="call" id="call"></button><div class="meter hidden" id="callMeter" style="margin-top:12px"><i id="callLevel"></i></div><div class="hint" id="callHint"></div></div>` : ""}
   <div class="card"><div class="t"><span>Use this phone as</span></div><div class="use"><button id="asOut"></button><button id="asMic"></button></div><div class="hint" id="useHint"></div></div>
-  <div class="card"><div class="t"><span>Listen to</span></div>${row("hear_media", "media_vol", null, "Everything on the laptop")}${st.apps.map(a => row("app_on", "app_vol", a.key, a.name, true)).join("")}${st.people.map(p => row("hear_on", "hear_vol", p.id, p.name)).join("")}</div>
+  <div class="card"><div class="t"><span>Listen to</span></div>${row("hear_media", "media_vol", null, "Everything on the laptop")}${st.apps.map(a => row("app_on", "app_vol", a.key, a.name, true)).join("")}${st.people.map(p => row("hear_on", "hear_vol", p.id, p.name)).join("")}${st.people.length ? `<button class="pill" id="hearAll" style="margin-top:8px">Hear everyone</button>` : ""}</div>
+  <div class="card"><div class="t"><span>My headphones and mic</span></div>
+    <label class="pick">I hear it on<select data-pick="output"></select></label><label class="pick">My mic<select data-pick="mic"></select></label>
+    ${st.has_mic ? `<button class="pill" id="test" style="margin-top:12px"></button>` : ""}<div class="hint" id="pickHint"></div></div>
   ${st.has_mic ? `<div class="card"><div class="t"><span>My mic's volume</span><b id="micOut"></b></div><input type="range" min="0" max="200" data-r="mic_vol" aria-label="My mic volume"><div class="meter"><i id="micLevel"></i></div>
     <div class="t" style="margin:16px 0 8px"><span>Echo filter</span></div><div class="seg" id="echo">${["off", "light", "strong"].map(v => `<button data-v="${v}">${v[0].toUpperCase() + v.slice(1)}</button>`).join("")}</div></div>` : ""}
-  <div class="card"><div class="t"><span>Delay, if the sound is ahead of the picture</span><b id="delayOut"></b></div><input type="range" min="0" max="600" step="10" data-r="delay" aria-label="Delay"></div>`;
+  <div class="card"><div class="t"><span>Delay, if the sound is ahead of the picture</span><b id="delayOut"></b></div><input type="range" min="0" max="600" step="10" data-r="delay" aria-label="Delay"></div>
+  ${st.shared && (st.room || st.apps.some(a => a.mix != null)) ? `<div class="card"><div class="t"><span>For everyone</span></div>${st.room ? row("room_on", "room_volume", null, "Room speakers") : ""}${st.apps.filter(a => a.mix != null).map(mixRow).join("")}<div class="hint">These change what everyone hears.</div></div>` : ""}`;
   $("main").classList.remove("hidden");
 }
 function setRange(el, v) { el.value = v; el.style.setProperty("--p", (v - el.min) / (el.max - el.min) * 100 + "%"); }
-const isOn = (k, id) => k === "hear_media" ? st.me.hear_media !== false : k === "app_on" ? st.apps.find(a => a.key === id).on : st.people.find(p => p.id === id).on;
-const volOf = (k, id) => k === "app_vol" ? st.apps.find(a => a.key === id).vol : k === "hear_vol" ? st.people.find(p => p.id === id).vol : st.me[k];
+const isOn = (k, id) => k === "room_on" ? !st.room.mute : k === "app_on" && st.apps.find(a => a.key === id).spot ? st.apps.find(a => a.key === id).spot === "here" : k === "hear_media" ? st.me.hear_media !== false : k === "app_on" ? st.apps.find(a => a.key === id).on : st.people.find(p => p.id === id).on;
+const volOf = (k, id) => k === "room_volume" ? st.room.volume : k === "mixer" ? st.apps.find(a => a.key === id).mix : k === "app_vol" ? st.apps.find(a => a.key === id).vol : k === "hear_vol" ? st.people.find(p => p.id === id).vol : st.me[k];
 function big(id, ic, text, cls) { const h = icon(ic) + text; if ($(id).dataset.h !== h) { $(id).innerHTML = h; $(id).dataset.h = h; } $(id).className = cls; }
 
 function paint() {
@@ -157,9 +175,11 @@ function paint() {
   for (const b of document.querySelectorAll("[data-sw]")) {
     const k = b.dataset.sw, id = b.dataset.id || undefined, r = b.closest(".row");
     if (!fresh(k, id)) b.classList.toggle("on", isOn(k, id));
-    const on = b.classList.contains("on"), away = k === "hear_on" && st.people.find(p => p.id === id).off;
+    const spot = k === "app_on" && st.apps.find(a => a.key === id).spot;  // has its own spot, picked on the laptop
+    const on = b.classList.contains("on"), away = spot === "away" || (k === "hear_on" && st.people.find(p => p.id === id).off);
+    b.disabled = !!spot; b.style.opacity = spot ? .5 : "";
     r.classList.toggle("off", !on); r.classList.toggle("away", away); r.inert = away;
-    r.querySelector("[data-o]").textContent = away ? "away" : on ? r.querySelector("input").value + "%" : "off";
+    r.querySelector("[data-o]").textContent = spot === "away" ? "plays elsewhere" : away ? "away" : on ? r.querySelector("input").value + "%" : "off";
     if (k === "hear_on") r.classList.toggle("talk", st.people.find(p => p.id === id).talking);
   }
   const val = k => document.querySelector(`input[data-r="${k}"]`).value;
@@ -167,14 +187,48 @@ function paint() {
   big("mute", m.mute ? "mute" : "vol", m.mute ? "Sound muted" : "Mute sound", m.mute ? "red" : "on");
   big("mic", m.mic_on && st.has_mic ? "mic" : "micoff", !st.has_mic ? "No mic" : m.mic_on ? "Mic on" : "Mic off", !st.has_mic ? "" : m.mic_on ? "on" : "red");
   big("boost", "talk", "Voice boost", m.boost ? "on" : "red");
-  paintUse();
+  for (const o of document.querySelectorAll("[data-m]")) o.textContent = o.closest(".row").querySelector("input").value + "%";
+  if ($("hearAll")) $("hearAll").classList.toggle("on", st.hear_all);
+  if ($("test")) { $("test").textContent = st.testing ? "Testing, talk now" : "Test my mic"; $("test").classList.toggle("on", st.testing); }
+  paintCall(); paintPicks(); paintUse();
   $("level").style.width = Math.min(1, st.level) * 100 + "%";
-  if (st.has_mic) {
+  if (st.has_mic && $("micOut")) {
     $("micOut").textContent = val("mic_vol") + "%";
     $("micLevel").style.width = Math.max(0, Math.min(1, ((st.mic_db ?? -70) + 70) / 60)) * 100 + "%";
     $("echo").querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === m.echo));
   }
 }
+
+function paintCall() {
+  if ($("call")) $("call").closest(".card").classList.toggle("hidden", !st.call);
+  const c = st.call; if (!c || !$("call")) return;
+  big("call", c.in ? "head" : "mic", c.in ? "You're in the call. Tap to leave" : "Join with my mic", "call" + (c.in ? " on" : ""));
+  $("callMeter").classList.toggle("hidden", !c.in); $("callLevel").style.width = Math.min(1, c.level * 1.5) * 100 + "%";
+  const others = c.with.length ? ` ${c.with.join(", ")} ${c.with.length > 1 ? "are" : "is"} in it too.` : "";
+  $("callHint").textContent = !st.has_mic ? (c.in ? "You have no mic picked, so the call can't hear you." : "Pick a mic below first, or use this phone as microphone.")
+    : !c.in ? (c.discord ? "Discord is in a call on the laptop, and it can't hear you." : "Puts your mic in the laptop's Discord call.") + others
+    : !st.me.mic_on ? "Your mic is off, so the call can't hear you."
+    : st.mic_muted ? "Your mic is muted on the headset itself, so the call can't hear you."
+    : (c.discord ? "The call can hear you." : "You're ready, but Discord isn't in a call on the laptop, or it uses another microphone.") + others;
+}
+function paintPicks() {
+  for (const s of document.querySelectorAll("[data-pick]")) {
+    const k = s.dataset.pick, id = st[k + "_id"], list = st.devices[k];
+    if (s.dataset.open) continue;  // its list is open: leave it alone
+    const name = k === "mic" ? st.mic_name : st.device, phone = id.startsWith("phone:");
+    const opts = [["", k === "mic" ? "No mic" : "No headphones"], ...list.map(d => [d.id, d.name])];
+    if (id && !list.some(d => d.id === id)) opts.push([id, phone ? "This phone" : name + " (not connected)"]);
+    const h = opts.map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join("");
+    if (s.dataset.h !== h) { const mine = fresh(k) ? s.value : id; s.innerHTML = h; s.dataset.h = h; s.value = mine; }
+    if (!fresh(k)) s.value = id;
+  }
+}
+document.addEventListener("focusin", e => { if (e.target.dataset.pick) e.target.dataset.open = 1; });
+document.addEventListener("focusout", e => { if (e.target.dataset.pick) delete e.target.dataset.open; });
+document.addEventListener("change", e => {
+  const k = e.target.dataset.pick; if (!k) return;
+  st[k + "_id"] = e.target.value; send(k, e.target.value); e.target.blur();
+});
 
 function head() {
   $("name").textContent = st.name; document.title = st.name + " · Watch Party";
@@ -208,6 +262,14 @@ document.addEventListener("click", e => {
   if (b.id === "power") { toggle("off"); head(); return; }
   if (b.id === "mute" || b.id === "boost") toggle(b.id);
   if (b.id === "mic") { if (st.has_mic) toggle("mic_on"); }
+  if (b.id === "call") {
+    if (!st.call) return;
+    if (!st.has_mic && !st.call.in) { $("callHint").classList.add("bad"); return; }
+    st.call.in = !st.call.in; if (st.call.in) { st.me.mic_on = true; touched["mic_on|"] = Date.now(); }
+    send("call", st.call.in); paint(); return;
+  }
+  if (b.id === "hearAll") { st.hear_all = !st.hear_all; for (const p of st.people) p.on = st.hear_all; send("hear_all", st.hear_all); paint(); return; }
+  if (b.id === "test") { st.testing = true; send("test_mic", true); paint(); return; }
   if (b.dataset.sw) { b.classList.toggle("on"); send(b.dataset.sw, b.classList.contains("on"), b.dataset.id || undefined); paint(); }
   if (b.dataset.v) { st.me.echo = b.dataset.v; send("echo", b.dataset.v); paint(); }
 });
@@ -220,6 +282,9 @@ async function poll() {
     if (r.status === 404) { speaker.halt(); mic.halt(); location.reload(); return; }  // a new code was made for this person
     const n = await r.json();
     if (st) for (const k of ["off", "mute", "mic_on", "boost", "echo"]) if (fresh(k)) n.me[k] = st.me[k];
+    if (st && st.call && n.call && fresh("call")) n.call.in = st.call.in;
+    if (st && fresh("hear_all")) { n.hear_all = st.hear_all; for (const p of n.people) p.on = n.hear_all; }
+    if (st && fresh("test_mic")) n.testing = st.testing;
     st = n; document.body.classList.remove("gone");
     if (speaker.on && st.phone_output) speaker.mine = true;
     if (mic.on && st.phone_mic) mic.mine = true;
@@ -228,11 +293,11 @@ async function poll() {
     if (mic.on && mic.mine && !st.phone_mic && !fresh("phone_mic")) { mic.halt(); mic.note = "Another microphone was picked on the laptop."; }
     if (speaker.on && speaker.mine && !st.phone_output && !fresh("phone_output")) { speaker.halt(); speaker.note = "Other headphones were picked on the laptop."; }
     if (!myTheme) theme(st.theme || "calm");
-    const s = JSON.stringify([st.apps.map(a => a.key + a.name), st.people.map(p => p.id + p.name), st.has_mic]);
+    const s = JSON.stringify([st.apps.map(a => a.key + a.name), st.people.map(p => p.id + p.name), st.has_mic, st.apps.map(a => a.mix != null), !!st.call, !!st.room, st.shared]);
     if (s !== sig && !Object.values(touched).some(t => Date.now() - t < 1200)) { sig = s; build(); }
     head();
     const known = new Set([...st.apps.map(a => a.key), ...st.people.map(p => p.id)]);  // someone left: rebuild before painting
-    if ([...document.querySelectorAll("[data-sw][data-id]")].some(b => b.dataset.id && !known.has(b.dataset.id))) { sig = s; build(); }
+    if ([...document.querySelectorAll("[data-sw][data-id],[data-r][data-id]")].some(b => b.dataset.id && !known.has(b.dataset.id)) || (!st.room && document.querySelector("[data-sw=room_on]")) || (!st.has_mic && $("test"))) { sig = s; build(); }
     paint();
   } catch (e) {
     document.body.classList.add("gone");
